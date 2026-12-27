@@ -59,7 +59,7 @@ import SwiftUI
         colours = main.documentColours.enumerated().filter { !$0.element.isRemoved }.map { ($0.offset, $0.element) }
         colour = f.char.colourIndex
         emphasis = f.char.underline
-        language = f.char.subLanguage; kashida = f.char.kashida
+        language = f.char.language; kashida = f.char.kashida
         spacing = f.char.size > 0 ? (f.char.spacing / f.char.size * 1000).rounded() / 10 : 0
         scaling = (f.char.widthPermille / 10 * 10).rounded() / 10
         list = f.para.bullet
@@ -98,7 +98,7 @@ import SwiftUI
     func openTypography() {
         (view?.window?.windowController as? DocumentWindowController)?.showTypographicPreferences(nil)
     }
-    func setLanguage(_ l: Int) { char(String(localized: "Language")) { $0.subLanguage = l } }
+    func setLanguage(_ l: Int) { char(String(localized: "Language")) { $0.language = l } }
     func setKashida(_ k: Int) { char(String(localized: "Kashida")) { $0.kashida = k } }
     func toggleList(_ tag: Int) { view?.document?.toggleList(PagesView.listKind(tag)) }
     func changeLevel(_ step: Int) { view?.document?.changeListLevel(by: step) }
@@ -112,7 +112,7 @@ import SwiftUI
         char(String(localized: "Character")) { c in
             if size != f.char.size { c.size = min(1024, max(1, size)) }
             if spacing != oldSpacing { c.spacingPercent = spacing }
-            if scaling != oldScaling { c.widthPercent = min(400, max(10, scaling)) }
+            if scaling != oldScaling { c.widthPercent = FormatSteps.clampedScaling(scaling) }
         }
         para(String(localized: "Line Spacing")) { p in
             if lineSpacing != f.para.lineSpacing { p.lineSpacing = max(0, lineSpacing) }
@@ -223,12 +223,7 @@ struct FormattingBar: View {
             TextField("", value: $model.size, format: .number.precision(.fractionLength(0...2)))
                 .labelsHidden().frame(width: 44).focused($focused)
                 .onSubmit { model.commitNumbers() }.onExitCommand { model.backToText() }
-            Menu {
-                ForEach([9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 48, 60, 72], id: \.self) { s in
-                    Button("\(s)") { model.char(String(localized: "Size")) { $0.size = Double(s) } }
-                }
-            } label: { Image(systemName: "chevron.up.chevron.down") }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            SizeListMenu(size: model.size) { s in model.char(String(localized: "Size")) { $0.size = s } }
             Text("pt").foregroundStyle(.secondary)
         }
         .help("Size (⇧⌘> bigger, ⇧⌘< smaller)")
@@ -247,18 +242,18 @@ struct FormattingBar: View {
     private var emphasisPicker: some View {
         Picker("", selection: Binding(get: { model.emphasis }, set: { model.setEmphasis($0) })) {
             ForEach(PageRenderer.Emphasis.names.indices, id: \.self) { i in
-                Text(LocalizedStringKey(PageRenderer.Emphasis.names[i])).tag(i)
+                Text(LocalizedStringKey(PageRenderer.Emphasis.names[i])).tag(PageRenderer.Emphasis.values[i])
             }
-            if !PageRenderer.Emphasis.names.indices.contains(model.emphasis) { Text("Other (\(model.emphasis))").tag(model.emphasis) }
+            if !PageRenderer.Emphasis.values.contains(model.emphasis) { Text("Other (\(model.emphasis))").tag(model.emphasis) }
         }
         .labelsHidden().frame(width: 130).help("Emphasis")
     }
 
-    /// InPage's text ribbon has the Character dialog's Language and Kashida lists too (0x021C).
+    /// InPage's text ribbon has the Character dialog's Language (Urdu/English, 0x7F08) and Kashida (0x021C) lists too.
     private var languagePicker: some View {
         Picker("", selection: Binding(get: { model.language }, set: { model.setLanguage($0) })) {
-            Text("Urdu").tag(0); Text("Arabic").tag(1); Text("Persian").tag(2)
-            if !(0...2).contains(model.language) { Text("Other (\(model.language))").tag(model.language) }
+            ForEach(TextLanguage.names.indices, id: \.self) { i in Text(LocalizedStringKey(TextLanguage.names[i])).tag(i) }
+            if !TextLanguage.names.indices.contains(model.language) { Text("Other (\(model.language))").tag(model.language) }
         }
         .labelsHidden().frame(width: 84).help("Language")
     }

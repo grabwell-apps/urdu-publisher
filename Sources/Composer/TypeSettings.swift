@@ -50,8 +50,9 @@ public struct TypeSettings: Equatable {
         ((ascent * Self.u).rounded() * Double(boxGap) / 1000).rounded(.towardZero) / Self.u
     }
 
-    /// Whether a run's emphasis takes the box gap: InPage applies it to emphasis values from 3 on.
-    public static func takesBoxGap(_ underline: Int) -> Bool { underline >= 3 }
+    /// Whether a run's emphasis takes the box gap: InPage applies it to emphasis values from 3 on (Box, Pattern,
+    /// Reverse and Overline; the spell checker's mark is left out).
+    public static func takesBoxGap(_ underline: Int) -> Bool { underline & 7 >= 3 }
 
     /// InPage's line metrics: 0.75 × size above the baseline and size × 7031 ÷ 20000 below it, for every font
     /// (the composer asks its Nastaliq engine with no font, seen exactly in every sample).

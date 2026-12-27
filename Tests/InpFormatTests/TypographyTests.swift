@@ -104,6 +104,16 @@ import Testing
         #expect(loose[1] > normal[1])
     }
 
+    /// InPage 4.1's emphasis list and the values it stores (not yet checked on Windows); the spell checker's +8
+    /// mark never changes the style or the box gap.
+    @Test func emphasisValues() {
+        typealias E = PageRenderer.Emphasis
+        #expect(E.names.count == E.values.count && E.values == [0, 1, 2, 7, 3, 4, 5])
+        #expect(E.style(E.single + 8) == E.single && E.style(E.overline) == E.overline)
+        #expect(TypeSettings.takesBoxGap(E.overline) && TypeSettings.takesBoxGap(E.box))
+        #expect(!TypeSettings.takesBoxGap(E.single) && !TypeSettings.takesBoxGap(E.single + 8))
+    }
+
     @Test func underlineAndBoxGeometry() throws {
         let g = EmphasisGeometry(Typography.defaults)
         #expect(g.underlineShift == 0.4 && g.underlineWidth == 0.07 && g.boxAbove == 0.1 && g.boxBelow == 0.15)

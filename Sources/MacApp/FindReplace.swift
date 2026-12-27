@@ -6,7 +6,8 @@ import SwiftUI
 /// Edit › Find › Find and Replace… (InPage's Find Replace dialog): Find Text, Replace With, From Beginning, Match Case,
 /// Match Word, Context, Find Next, Replace and Find, Replace All, Search Count, the English/Urdu toggle and Close. It
 /// searches the story holding the text cursor (InPage: the text chain); a find selects the text, and nothing found
-/// beeps and says so in the panel.
+/// gives InPage 4.1's message, "The search text is not found." (its help says it beeps). Search Count keeps our rule:
+/// it counts with the Match case and Whole word ticks (4.1 always counts whole-word, case-sensitive matches).
 @MainActor final class FindModel: ObservableObject {
     static let shared = FindModel()
     @Published var find = ""
@@ -38,10 +39,9 @@ import SwiftUI
         else { start = backwards ? v.selection.lowerBound : v.selection.upperBound }
         guard let r = TextSearch.find(Array(find.utf16), in: v.units, within: within, from: start, options: options,
                                       backwards: backwards) else {
-            NSSound.beep()
-            status = String(localized: "The search text was not found.")
             context = ""
             NSLog("find: '%@' not found", find)
+            notFound(v)
             return false
         }
         v.window?.makeFirstResponder(v)
@@ -70,9 +70,9 @@ import SwiftUI
         let matches = TextSearch.all(Array(find.utf16), in: v.units, within: within,
                                      from: fromBeginning ? within.lowerBound : v.selection.lowerBound, options: options)
             .filter { v.canReplace($0) }
-        guard !matches.isEmpty else {
-            NSSound.beep(); status = String(localized: "The search text was not found."); return
-        }
+        // From Beginning unticks itself after Replace All, as after Find Next (4.1).
+        fromBeginning = false
+        guard !matches.isEmpty else { notFound(v); return }
         let new = Array(replace.utf16)
         doc.changeFile(actionName: String(localized: "Replace All")) { f, cal in
             for r in matches.reversed() { try StoryComposer().edit(&f.main, replacing: r, with: new, calibration: cal) }
@@ -80,6 +80,18 @@ import SwiftUI
         status = String(localized: "\(matches.count) occurrences were replaced.")
         context = ""
         NSLog("find: replaced %d", matches.count)
+    }
+
+    /// Nothing found: InPage 4.1's message box, as a sheet on the Find panel when it is in front, else on the
+    /// document's window (Find Next with ⌘G). Checks log and answer it instead (Alerts.headless).
+    private func notFound(_ v: PagesView) {
+        status = ""
+        let a = NSAlert()
+        a.alertStyle = .informational
+        a.messageText = String(localized: "The search text is not found.")
+        a.addButton(withTitle: String(localized: "OK"))
+        let panel = FindPanel.shared.window
+        Alerts.run(a, for: panel?.isVisible == true && panel?.isKeyWindow == true ? panel : v.window) { _ in }
     }
 
     /// Search Count: how many times the text occurs in the story.
@@ -157,6 +169,7 @@ final class KeyboardFieldEditor: NSTextView {
 @MainActor final class FindPanel: NSObject, NSWindowDelegate {
     static let shared = FindPanel()
     private var panel: NSPanel?
+    var window: NSWindow? { panel }
     private lazy var fieldEditor: KeyboardFieldEditor = {
         let e = KeyboardFieldEditor()
         e.isFieldEditor = true
@@ -172,7 +185,7 @@ final class KeyboardFieldEditor: NSTextView {
             p.isReleasedWhenClosed = false
             p.hidesOnDeactivate = true
             p.delegate = self
-            p.setFrameAutosaveName("FindReplace")
+            if !Alerts.headless { p.setFrameAutosaveName("FindReplace") }   // a check saves no window place
             if p.frame.origin == .zero { p.center() }
             panel = p
         }

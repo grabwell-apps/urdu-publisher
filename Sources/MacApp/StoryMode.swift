@@ -3,11 +3,10 @@ import Composer
 
 /// Story Editor settings (InPage: Edit › Preferences › Story Editor…). Kept in the app's settings.
 enum StoryEditorSettings {
-    static let sizes: [Double] = [8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 48, 60, 72]
-
+    /// Sizes: any from 1 to 1,024 pt (InPage 4.1); the settings list SizeList.sizes.
     static func number(_ key: String, _ fallback: Double) -> Double {
         let v = UserDefaults.standard.double(forKey: key)
-        return v > 0 ? v : fallback
+        return v > 0 ? SizeList.clamped(v) : fallback
     }
 
     /// The size every character shows at in the Story Editor.
@@ -94,15 +93,14 @@ enum StoryText {
 }
 
 /// The Story Editor's text view: typing goes through InPage's keyboards and symbol shortcuts, the page view's
-/// commands (formatting, Find and Replace, Insert) act on its selection, and during prompting the keys steer.
+/// commands (formatting, Find and Replace, Insert) act on its selection.
 final class StoryTextView: NSTextView {
     weak var mode: StoryMode?
 
     override func keyDown(with event: NSEvent) {
         MainActor.assumeIsolated {
-            if let mode, mode.prompting, mode.promptingKey(event) { return }
-            if let v = mode?.pagesView, !hasMarkedText(), let c = SymbolShortcuts.choice(for: event) {
-                mode?.pushSelection(); v.insertSymbol(c); return
+            if let v = mode?.pagesView, !hasMarkedText(), let p = SymbolShortcuts.press(for: event) {
+                mode?.pushSelection(); v.insertSymbol(p.choice, inPageKey: p.inPage); return
             }
             if !hasMarkedText(), let text = EntryLanguage.typedText(for: event) {
                 if text.isEmpty { NSSound.beep() } else { insertText(text, replacementRange: selectedRange()) }
@@ -135,10 +133,6 @@ final class StoryTextView: NSTextView {
     private(set) var storyStart: Int
     private(set) var story: Range<Int>
     private var applying = false
-    private(set) var prompting = false
-    private var promptTimer: Timer?
-    private(set) var promptSpeed: Double = 0      // points per second; negative scrolls back
-    static let promptSpeeds: [Double] = [15, 30, 60]
 
     var pagesView: PagesView? { controller?.pagesView }
     var document: InpDocument? { controller?.inpDocument }
@@ -255,67 +249,6 @@ final class StoryTextView: NSTextView {
         }
     }
 
-    // MARK: prompting
-
-    func startPrompting() {
-        guard !prompting else { return }
-        prompting = true
-        promptSpeed = StoryMode.promptSpeeds[StoryEditorSettings.promptingSpeed]
-        if let lm = textView.layoutManager, let tc = textView.textContainer { lm.ensureLayout(for: tc) }
-        textView.sizeToFit()
-        textView.window?.makeFirstResponder(textView)
-        // About 60 steps a second; each moves the text by speed × elapsed time.
-        var last = Date()
-        promptTimer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated {
-                let now = Date()
-                self?.promptStep(now.timeIntervalSince(last))
-                last = now
-            }
-        }
-        RunLoop.main.add(promptTimer!, forMode: .common)
-        NSLog("prompting: started at %.0f pt/s", promptSpeed)
-    }
-
-    func stopPrompting() {
-        guard prompting else { return }
-        prompting = false
-        promptTimer?.invalidate()
-        promptTimer = nil
-        NSLog("prompting: stopped")
-    }
-
-    func promptStep(_ seconds: Double) {
-        let clip = scrollView.contentView
-        let maxY = max(0, textView.frame.height - clip.bounds.height)
-        var y = clip.bounds.origin.y + promptSpeed * seconds
-        y = min(max(0, y), maxY)
-        clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: y))
-        scrollView.reflectScrolledClipView(clip)
-    }
-
-    /// Plus and minus (the numeric keypad's, or the main keys') change the speed; Down Arrow moves the text up
-    /// (reading on), Up Arrow down; Escape stops. Other keys are handled as usual.
-    func promptingKey(_ event: NSEvent) -> Bool {
-        let ch = event.charactersIgnoringModifiers ?? ""
-        let step = 1.25
-        switch event.specialKey {
-        case .downArrow?: promptSpeed = abs(promptSpeed); log(); return true
-        case .upArrow?: promptSpeed = -abs(promptSpeed); log(); return true
-        default: break
-        }
-        if event.keyCode == 0x35 { stopPrompting(); return true }        // Escape
-        if ch == "+" || ch == "=" {
-            promptSpeed = min(abs(promptSpeed) * step, 600) * (promptSpeed < 0 ? -1 : 1); log(); return true
-        }
-        if ch == "-" {
-            promptSpeed = max(abs(promptSpeed) / step, 3) * (promptSpeed < 0 ? -1 : 1); log(); return true
-        }
-        return false
-    }
-
-    private func log() { NSLog("prompting: speed %.1f pt/s", promptSpeed) }
-
     // MARK: Print Story
 
     /// A view of the story at the print size, for Print Story.
@@ -393,7 +326,6 @@ extension DocumentWindowController {
 
     func leaveStoryEditor() {
         guard let mode = storyMode else { return }
-        mode.stopPrompting()
         mode.pushSelection()
         mode.scrollView.removeFromSuperview()
         storyMode = nil
@@ -401,13 +333,6 @@ extension DocumentWindowController {
         window?.makeFirstResponder(pagesView)
         pagesView.selectionDidChange(scroll: true)
         NSLog("story editor: off")
-    }
-
-    /// Edit › Start Prompting: the Story Editor scrolls the story by itself; again to stop.
-    @IBAction func togglePrompting(_ sender: Any?) {
-        if storyMode == nil { enterStoryEditor() }
-        guard let mode = storyMode else { return }
-        if mode.prompting { mode.stopPrompting() } else { mode.startPrompting() }
     }
 
     /// File › Print Story… (⌘P, in the Story Editor).

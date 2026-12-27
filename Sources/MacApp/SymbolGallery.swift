@@ -2,10 +2,10 @@ import AppKit
 import Composer
 import SwiftUI
 
-/// Insert › Symbols…: InPage's Symbol Gallery and Insert Symbols dialog in one floating window. The gallery holds
-/// a set of symbols for Urdu publishing (our own choice: InPage's list isn't in its help); "By Font" shows every
-/// character of a chosen font. Insert (or a double-click) puts the symbol at the text cursor; any symbol can get a
-/// shortcut, Control-Option and a digit or letter, typed on the page.
+/// Insert › Symbols…: InPage's Symbol Gallery and Insert Symbols dialog in one floating window. The gallery starts
+/// with InPage 4.1's own list (its symbol keys' symbols, ™ and ©), then a set for Urdu publishing (our choice);
+/// "By Font" shows every character of a chosen font. Insert (or a double-click) puts the symbol at the text cursor;
+/// any symbol can get a shortcut, Control-Option and a digit or letter, typed on the page.
 enum SymbolSets {
     struct Group: Identifiable {
         let title: String
@@ -14,6 +14,8 @@ enum SymbolSets {
     }
 
     static let groups: [Group] = [
+        // InPage 4.1's own symbols gallery: the symbols of its fixed keys, then ™ and ©.
+        Group(title: String(localized: "Symbol Keys"), symbols: SymbolKeys.gallery),
         Group(title: String(localized: "Urdu and Arabic"), symbols: [
             "\u{FDFA}", "\u{0610}", "\u{0611}", "\u{0612}", "\u{0613}", "\u{0614}", "\u{FDF2}", "\u{FDFB}", "\u{FDFD}",
             "\u{06DD}", "\u{06DE}", "\u{060F}", "\u{060E}", "\u{06E9}", "\u{066D}", "\u{066A}", "\u{0609}", "\u{060A}",
@@ -78,20 +80,19 @@ enum SymbolSets {
     }
 }
 
-/// A symbol and the font it's inserted in (nil: the font at the cursor).
-struct SymbolChoice: Codable, Equatable {
-    var text: String
-    var font: String?
-}
-
-/// Shortcut keys for symbols: Control-Option and a digit or letter. Kept in the app's settings (SymbolShortcuts);
-/// during a check (no screen, `Alerts.headless`) only in memory, so a check never changes the settings.
+/// Shortcut keys for symbols. Control-Option and a digit or letter: InPage 4.1's Ctrl+Alt symbols are the defaults
+/// on the digits, and the user's own assignments win over them (SymbolShortcutTable). Option and a digit, − or =:
+/// InPage's fixed Alt symbols, unless the in-app keyboard typing now has a character on that key's Option half
+/// (then the keyboard types it, so typing is never lost). The user's table is kept in the app's settings
+/// (SymbolShortcuts); during a check (no screen, `Alerts.headless`) only in memory, so a check never changes the
+/// settings.
 @MainActor enum SymbolShortcuts {
     static let keys: [String] = "1234567890ABCDEFGHIJKLMNOPQRSTUVWXYZ".map(String.init)
     private static let defaultsKey = "SymbolShortcuts"
     private static var memory: [String: SymbolChoice]?
 
-    static var all: [String: SymbolChoice] {
+    /// The user's own assignments (only where they differ from InPage's defaults).
+    static var user: [String: SymbolChoice] {
         get {
             if let memory { return memory }
             if Alerts.headless { return [:] }
@@ -106,13 +107,14 @@ struct SymbolChoice: Codable, Equatable {
         }
     }
 
-    static func key(for choice: SymbolChoice) -> String? { all.first(where: { $0.value == choice })?.key }
+    /// The Control-Option keys in force.
+    static var all: [String: SymbolChoice] { SymbolShortcutTable.effective(user: user) }
+
+    static func key(for choice: SymbolChoice) -> String? { all.filter { $0.value == choice }.keys.sorted().first }
 
     /// Gives `choice` the shortcut `key` (nil: none). A key holds one symbol; a symbol has one key.
     static func assign(_ key: String?, to choice: SymbolChoice) {
-        var d = all.filter { $0.value != choice }
-        if let key { d[key] = choice }
-        all = d
+        user = SymbolShortcutTable.assigning(key, to: choice, user: user)
         NSLog("symbol shortcut: %@ = %@", key ?? "none", SymbolSets.code(choice.text))
     }
 
@@ -125,12 +127,21 @@ struct SymbolChoice: Codable, Equatable {
         0x28: "K", 0x25: "L", 0x2E: "M", 0x2D: "N", 0x1F: "O", 0x23: "P", 0x0C: "Q", 0x0F: "R", 0x01: "S", 0x11: "T",
         0x20: "U", 0x09: "V", 0x0D: "W", 0x07: "X", 0x10: "Y", 0x06: "Z",
     ]
+    /// The keys of InPage's Alt symbols: the digits, minus and equals.
+    static let optionKeyCodes: [UInt16: String] = keyCodes.filter { $0.value.first!.isNumber }.merging([0x1B: "-", 0x18: "="]) { a, _ in a }
 
-    /// The symbol for a Control-Option key press, if one is set.
-    static func choice(for event: NSEvent) -> SymbolChoice? {
+    /// The symbol a key press types, and whether it is one of InPage's fixed keys (which take its space rule).
+    static func press(for event: NSEvent) -> (choice: SymbolChoice, inPage: Bool)? {
         let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
-        guard mods == [.control, .option], let key = keyCodes[event.keyCode] else { return nil }
-        return all[key]
+        if mods == [.control, .option], let key = keyCodes[event.keyCode], let c = all[key] {
+            return (c, SymbolShortcutTable.isDefault(key, user: user))
+        }
+        if mods == [.option], let key = optionKeyCodes[event.keyCode], let symbol = SymbolKeys.option[key] {
+            // An in-app keyboard's Option character on this key wins (Phonetic's ⌥1 types ١, for one).
+            if let typed = EntryLanguage.typedText(for: event), !typed.isEmpty { return nil }
+            return (SymbolChoice(text: symbol), true)
+        }
+        return nil
     }
 }
 
@@ -280,7 +291,7 @@ struct SymbolGalleryView: View {
             host.sizingOptions = [.minSize]
             p.contentViewController = host
             p.setContentSize(NSSize(width: 460, height: 500))
-            p.setFrameAutosaveName("Symbols")
+            if !Alerts.headless { p.setFrameAutosaveName("Symbols") }   // a check saves no window place
             if p.frame.origin == .zero { p.center() }
             panel = p
         }
@@ -300,10 +311,13 @@ struct SymbolGalleryView: View {
 extension PagesView {
     @objc func showSymbols(_ sender: Any?) { SymbolsPanel.show() }
 
-    func insertSymbol(_ c: SymbolChoice) {
+    /// Puts a symbol at the cursor. InPage's fixed symbol keys (`inPageKey`) put a space before it unless the
+    /// character before is a space, except before the curly double quotes; the space takes the text's font.
+    func insertSymbol(_ c: SymbolChoice, inPageKey: Bool = false) {
         guard let doc = document, doc.canEditText else { NSSound.beep(); return }
-        let start = selection.lowerBound, units = Array(c.text.utf16)
-        edit(selection, with: units, action: String(localized: "Insert Symbol"))
+        let typed = inPageKey ? SymbolKeys.text(for: c.text, after: characterBeforeSelection()) : c.text
+        let start = selection.lowerBound + typed.utf16.count - c.text.utf16.count, units = Array(c.text.utf16)
+        edit(selection, with: Array(typed.utf16), action: String(localized: "Insert Symbol"))
         if let f = c.font {
             // The symbol in its font: Urdu-script characters take the Urdu font, the rest the English one.
             var change = CharChange()
@@ -312,13 +326,21 @@ extension PagesView {
             doc.applyFormat(char: change, actionName: String(localized: "Insert Symbol"))
             select(start + units.count..<start + units.count)
         }
-        NSLog("symbol: inserted %@%@", SymbolSets.code(c.text), c.font.map { " in " + $0 } ?? "")
+        NSLog("symbol: inserted %@%@", SymbolSets.code(typed), c.font.map { " in " + $0 } ?? "")
     }
 
-    /// Control-Option and a digit or letter: the symbol given that shortcut.
+    /// Control-Option and a digit or letter (InPage's Ctrl+Alt symbols, or the user's own), or Option and a digit,
+    /// − or = (InPage's Alt symbols): the symbol for that key.
     func symbolShortcut(_ event: NSEvent) -> Bool {
-        guard let c = SymbolShortcuts.choice(for: event) else { return false }
-        insertSymbol(c)
+        guard let p = SymbolShortcuts.press(for: event) else { return false }
+        insertSymbol(p.choice, inPageKey: p.inPage)
         return true
+    }
+
+    /// The character before the selection in its story (nil at the story's start).
+    func characterBeforeSelection() -> UInt16? {
+        let i = selection.lowerBound
+        guard i > 0, let story = renderer?.storyRange(at: i), i > story.lowerBound else { return nil }
+        return units[i - 1]
     }
 }

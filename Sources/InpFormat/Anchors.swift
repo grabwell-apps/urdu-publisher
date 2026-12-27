@@ -18,10 +18,11 @@ extension MainPart {
             guard j + 1 < u.count, u[j] == 0x4F || u[j] == 0x6F, u[j + 1] == 0x4C || u[j + 1] == 0x6C else { i += 1; continue }
             j += 2
             skipSpaces()
-            var n: UInt32 = 0, digits = 0
-            while j < u.count, (0x30...0x39).contains(u[j]), digits < 6 { n = n * 10 + UInt32(u[j] - 0x30); j += 1; digits += 1 }
+            // Any number an object can have (Object Lock takes any whole number since M112).
+            var n: UInt64 = 0, digits = 0
+            while j < u.count, (0x30...0x39).contains(u[j]), digits < 10 { n = n * 10 + UInt64(u[j] - 0x30); j += 1; digits += 1 }
             skipSpaces()
-            if digits > 0, j < u.count, u[j] == 0x7D { out.append((i, n)); i = j + 1 } else { i += 1 }
+            if digits > 0, n <= UInt64(UInt32.max), j < u.count, u[j] == 0x7D { out.append((i, UInt32(n))); i = j + 1 } else { i += 1 }
         }
         return out
     }

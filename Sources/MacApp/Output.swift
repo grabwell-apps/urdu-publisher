@@ -339,13 +339,16 @@ extension InpDocument {
             }
             op.runModal(for: window, delegate: self, didRun: #selector(printOperationDidRun(_:success:contextInfo:)), contextInfo: nil)
         }
-        if pageFitsPaper(printInfo) { go(); return }
-        let alert = NSAlert()
-        alert.messageText = String(localized: "The size or orientation of the page being printed doesn't match the paper in Page Setup. Print anyway?")
-        alert.informativeText = String(localized: "Pick tiling in the print panel to print a large page on several sheets.")
-        alert.addButton(withTitle: String(localized: "Print"))
-        alert.addButton(withTitle: String(localized: "Cancel"))
-        Alerts.run(alert, for: window) { r in if r == .alertFirstButtonReturn || r.rawValue == 1000 { go() } }
+        // Missing or changed linked pictures are located first (F-30); Cancel there stops printing.
+        locateMissingPictures { [self] in
+            if pageFitsPaper(printInfo) { go(); return }
+            let alert = NSAlert()
+            alert.messageText = String(localized: "The size or orientation of the page being printed doesn't match the paper in Page Setup. Print anyway?")
+            alert.informativeText = String(localized: "Pick tiling in the print panel to print a large page on several sheets.")
+            alert.addButton(withTitle: String(localized: "Print"))
+            alert.addButton(withTitle: String(localized: "Cancel"))
+            Alerts.run(alert, for: window) { r in if r == .alertFirstButtonReturn || r.rawValue == 1000 { go() } }
+        }
     }
 
     @objc func printOperationDidRun(_ op: NSPrintOperation, success: Bool, contextInfo: UnsafeMutableRawPointer?) {
@@ -596,6 +599,12 @@ extension InpDocument {
     @IBAction func exportSearchablePDF(_ sender: Any?) { savePDF(searchable: true) }
 
     func savePDF(searchable: Bool) {
+        guard renderer != nil, windowControllers.first?.window != nil else { return }
+        // Missing or changed linked pictures are located first (F-30); Cancel there stops the export.
+        locateMissingPictures { [self] in askForPDF(searchable: searchable) }
+    }
+
+    private func askForPDF(searchable: Bool) {
         guard let renderer, let window = windowControllers.first?.window else { return }
         let choices = exportChoices()
         let panel = NSSavePanel()
@@ -804,9 +813,14 @@ extension PagesView {
             if FileManager.default.fileExists(atPath: path) { describe(url) }
         case "pdfinfo": describe(URL(fileURLWithPath: path))
         case "pdfto":
+            // As Save as PDF: missing or changed pictures are located first (-DebugLocateMissing answers).
             let url = URL(fileURLWithPath: path)
-            doc.writePDF(r, choices: exportChoices(), searchable: flags.contains("searchable"), to: url)
-            describe(url)
+            let choices = exportChoices()
+            doc.locateMissingPictures {
+                guard let r = doc.renderer else { return }
+                doc.writePDF(r, choices: choices, searchable: flags.contains("searchable"), to: url)
+                describe(url)
+            }
         case "pageto":
             let c = exportChoices()
             let ext = URL(fileURLWithPath: path).pathExtension.lowercased()

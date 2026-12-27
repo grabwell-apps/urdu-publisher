@@ -222,7 +222,7 @@ struct OnScreenKeyboard: View {
             p.hidesOnDeactivate = true
             p.isReleasedWhenClosed = false
             p.contentViewController = NSHostingController(rootView: OnScreenKeyboard())
-            p.setFrameAutosaveName("OnScreenKeyboard")
+            if !Alerts.headless { p.setFrameAutosaveName("OnScreenKeyboard") }   // a check saves no window place
             if p.frame.origin == .zero { p.center() }
             panel = p
         }

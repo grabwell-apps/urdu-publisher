@@ -1,4 +1,5 @@
 import AppKit
+import Composer
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -120,11 +121,16 @@ import UniformTypeIdentifiers
         changed = true
     }
 
-    func clear(_ code: UInt16) {
+    /// Clears a key in the layer shown: one half (`upper` true or false: a double-click on that half, as InPage
+    /// 4.1) or both (nil: our right-click's Clear Key).
+    func clear(_ code: UInt16, upper: Bool? = nil) {
         guard var k = keys[code] else { return }
-        if layer == .normal { k.plain = nil; k.shift = nil } else { k.option = nil; k.shiftOption = nil }
+        let c = KeyHalves.clearing([k.plain, k.shift, k.option, k.shiftOption], optionLayer: layer == .option, upper: upper)
+        k.plain = c[0]; k.shift = c[1]; k.option = c[2]; k.shiftOption = c[3]
         keys[code] = k
         changed = true
+        NSLog("user keyboard: cleared %@ of key %@: %@", upper.map { $0 ? "upper half" : "lower half" } ?? "both halves",
+              String(code, radix: 16), c.map { $0 ?? "-" }.joined(separator: " "))
     }
 
     var keyboard: InPageKeyboard { InPageKeyboard(name: UserKeyboards.name(slot), keys: keys) }
@@ -135,9 +141,10 @@ import UniformTypeIdentifiers
     }
 }
 
-/// User Keyboard editor (InPage's User Defined Keyboard view): the keyboard on top, the characters below. Drag
-/// a character onto the top half of a key for Shift (Shift-Option) or the bottom half for plain (Option); or
-/// click a key, then a character. Right-click a key to clear it.
+/// User Keyboard editor (InPage's User Defined Keyboard view, 4.1's Custom Keyboard Editor): the keyboard on top, the
+/// characters below. Drag a character onto the top half of a key for Shift (Shift-Option) or the bottom half for
+/// plain (Option); or click a key, then a character. Double-click a half to clear it (4.1); right-click a key to clear
+/// both halves. Print… prints the keyboard.
 struct UserKeyboardEditor: View {
     @ObservedObject var model: UserKeyboardModel
     @State private var upperHalf = false
@@ -162,6 +169,7 @@ struct UserKeyboardEditor: View {
                 Spacer()
                 Button("Export…") { export() }
                 Button("Import…") { importFile() }
+                Button("Print…") { UserKeyboardWindow.print(model.keyboard) }
                 Button("Save") { model.save() }.keyboardShortcut("s").disabled(!model.changed)
             }
             VStack(alignment: .leading, spacing: 4) {
@@ -176,7 +184,7 @@ struct UserKeyboardEditor: View {
             HStack {
                 Toggle("Clicking a character fills the key’s upper half (Shift)", isOn: $upperHalf)
                 Spacer()
-                Text(model.selectedKey == nil ? String(localized: "Drag a character onto a key, or click a key and then a character.")
+                Text(model.selectedKey == nil ? String(localized: "Drag a character onto a key, or click a key and then a character. Double-click a half to clear it.")
                      : String(localized: "Now click a character for the selected key."))
                     .font(.caption).foregroundStyle(.secondary)
             }
@@ -218,7 +226,11 @@ struct UserKeyboardEditor: View {
         }
         .frame(width: keySize, height: keySize * 1.05)
         .contentShape(Rectangle())
-        .onTapGesture { model.selectedKey = selected ? nil : code }
+        // A double-click clears the half clicked (upper: Shift or Shift-Option); a single click selects the key.
+        .gesture(SpatialTapGesture(count: 2).onEnded { e in
+            model.clear(code, upper: e.location.y < keySize * 0.525)
+            model.selectedKey = nil
+        }.exclusively(before: TapGesture().onEnded { model.selectedKey = selected ? nil : code }))
         .dropDestination(for: String.self) { items, point in
             guard let c = items.first, !c.isEmpty else { return false }
             model.put(c, on: code, upper: point.y < keySize * 0.5)
@@ -264,6 +276,41 @@ struct UserKeyboardEditor: View {
         w.center()
         window = w; model = m
         w.makeKeyAndOrderFront(nil)
+    }
+
+    /// Print… in the editor (InPage 4.1 prints "InPage Keyboard Layout"): the keyboard's name and both layers,
+    /// through the Mac's print panel. Checks give a PDF path (`-DebugKeyboardEditorPrint`) and never see a panel;
+    /// any other headless run only logs.
+    static func print(_ keyboard: InPageKeyboard, toPDF path: String? = nil) {
+        let page = VStack(alignment: .leading, spacing: 14) {
+            Text("\(keyboard.name) Keyboard Layout").font(.title2)
+            Text("Plain and Shift").font(.headline)
+            KeyboardPicture(keyboard: keyboard, layer: .normal)
+            Text("Option and Shift-Option").font(.headline)
+            KeyboardPicture(keyboard: keyboard, layer: .option)
+        }
+        .padding(24)
+        .background(Color.white)
+        .environment(\.colorScheme, .light)
+        let host = NSHostingView(rootView: page)
+        host.frame = CGRect(origin: .zero, size: host.fittingSize)
+        host.layoutSubtreeIfNeeded()
+        let info = NSPrintInfo.shared.copy() as! NSPrintInfo
+        info.horizontalPagination = .fit; info.verticalPagination = .fit
+        info.orientation = .landscape
+        if let path {
+            info.jobDisposition = .save
+            info.dictionary()[NSPrintInfo.AttributeKey.jobSavingURL] = URL(fileURLWithPath: path)
+        } else if Alerts.headless {
+            NSLog("user keyboard: print %@ (no panel in checks)", keyboard.name)
+            return
+        }
+        let op = NSPrintOperation(view: host, printInfo: info)
+        op.jobTitle = String(localized: "\(keyboard.name) Keyboard Layout")
+        op.showsPrintPanel = path == nil
+        op.showsProgressPanel = path == nil
+        let ok = op.run()
+        NSLog("user keyboard: print %@ %@", keyboard.name, ok ? "done" : "cancelled")
     }
 
     /// Self-test picture of the editor.

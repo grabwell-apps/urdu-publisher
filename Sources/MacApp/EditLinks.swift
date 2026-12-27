@@ -7,16 +7,9 @@ import SwiftUI
 /// lists those pictures with their state ("Locate Missing Pictures") and lets the user point a picture at another
 /// file, or point every missing picture at a folder; Update Links reads changed files again. The document always
 /// keeps the whole picture, so a missing file is never a loss: the copy inside is drawn and printed.
-enum LinkStatus: Equatable {
-    /// The file is where the link says and holds the same picture.
-    case upToDate
-    /// The file is there but has changed since it was placed.
-    case modified
-    /// No file at that place on this Mac (pictures placed on Windows always start here).
-    case missing
-    /// The file is there but isn't a picture the app can read any more.
-    case unreadable
+typealias LinkStatus = PictureLinkState
 
+extension PictureLinkState {
     var title: String {
         switch self {
         case .upToDate: String(localized: "Up to date")
@@ -50,17 +43,9 @@ extension InpDocument {
     /// The linked pictures of the document and the state of their files. Pictures with no file path (pasted ones)
     /// aren't listed: they have nothing to update.
     static func linkRows(_ f: InpFile) -> [LinkRow] {
-        f.main.pictureLinks.filter { $0.path?.isEmpty == false }.enumerated().map { k, link in
-            LinkRow(id: k, link: link, status: linkStatus(link, in: f))
+        PictureLinkCheck.linkedPictures(f).enumerated().map { k, link in
+            LinkRow(id: k, link: link, status: PictureLinkCheck.state(link, in: f))
         }
-    }
-
-    static func linkStatus(_ link: PictureLink, in f: InpFile) -> LinkStatus {
-        guard let path = link.path, path.hasPrefix("/"), let data = FileManager.default.contents(atPath: path) else {
-            return .missing
-        }
-        guard let p = PictureFiles.prepare(data) else { return .unreadable }
-        return p.bytes == f.pictureData(named: link.name) ? .upToDate : .modified
     }
 
     /// Reads each (row, file) pair into its picture as one undo step. Returns the files that couldn't be read.
@@ -125,6 +110,49 @@ extension InpDocument {
             guard ok, let self else { return }
             let bad = self.relinkPictures(model.changes, actionName: String(localized: "Edit Links"))
             if !bad.isEmpty { Alerts.run(Self.unreadableLinks(bad), for: window) { _ in } }
+        }
+        sheet = NSWindow(contentViewController: NSHostingController(rootView: view))
+        sheet?.setContentSize(NSSize(width: 640, height: 340))
+        sheet?.contentMinSize = NSSize(width: 520, height: 260)
+        sheet?.styleMask.insert(.resizable)
+        model.window = sheet
+        window.beginSheet(sheet!)
+    }
+}
+
+extension InpDocument {
+    /// Before File › Print and Save as PDF (InPage's Locate Missing Pictures): when linked pictures are missing or
+    /// their files have changed, the Edit Links list comes up with just those pictures. OK reads the located and
+    /// changed files into their boxes and goes on (pictures not located print from the copies kept in the
+    /// document); Cancel stops the print or export. With nothing to locate, `go` runs at once.
+    /// Self-tests (headless runs) don't show the list: it is logged and answered with `-DebugLocateMissing`
+    /// (`ok`, the default; `cancel`; or `folder=PATH`, Locate Folder… then OK).
+    func locateMissingPictures(then go: @escaping () -> Void) {
+        guard let f = file else { return go() }
+        let rows = Self.linkRows(f).filter { $0.status != .upToDate }
+        guard !rows.isEmpty else { return go() }
+        let model = EditLinksModel(rows: rows, folder: fileURL?.deletingLastPathComponent())
+        if Alerts.headless {
+            let answer = UserDefaults.standard.string(forKey: "DebugLocateMissing") ?? "ok"
+            NSLog("locate missing pictures: %@; answered %@",
+                  rows.map { "\($0.fileName) \($0.status.title)" }.joined(separator: ", "), answer)
+            if answer == "cancel" { return }
+            if answer.hasPrefix("folder=") {
+                NSLog("Locate Folder: %d found", model.locate(in: URL(fileURLWithPath: String(answer.dropFirst(7)))))
+            }
+            relinkPictures(model.changes, actionName: String(localized: "Locate Missing Pictures"))
+            return go()
+        }
+        guard let window = windowForSheet else { return go() }
+        var sheet: NSWindow?
+        let view = EditLinksView(model: model, title: String(localized: "Locate Missing Pictures"),
+                                 footnote: String(localized: "Pictures you don't locate are printed from the copies kept in the document.")) { [weak self] ok in
+            if let sheet { window.endSheet(sheet) }
+            guard ok, let self else { return }
+            let bad = self.relinkPictures(model.changes, actionName: String(localized: "Locate Missing Pictures"))
+            // The print panel or the Save panel comes up once this sheet (and any message) has gone.
+            if !bad.isEmpty { Alerts.run(Self.unreadableLinks(bad), for: window) { _ in DispatchQueue.main.async { go() } } }
+            else { DispatchQueue.main.async { go() } }
         }
         sheet = NSWindow(contentViewController: NSHostingController(rootView: view))
         sheet?.setContentSize(NSSize(width: 640, height: 340))
@@ -224,11 +252,14 @@ extension InpDocument {
 
 struct EditLinksView: View {
     @ObservedObject var model: EditLinksModel
+    var title = String(localized: "Edit Links")
+    /// A line under the buttons (Locate Missing Pictures says what happens to pictures left as they are).
+    var footnote = ""
     let done: (Bool) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Edit Links").font(.headline)
+            Text(title).font(.headline)
             Table(model.rows, selection: $model.selection) {
                 TableColumn("Picture") { r in Text(r.fileName).lineLimit(1).truncationMode(.middle) }
                     .width(min: 120, ideal: 180)
@@ -258,6 +289,7 @@ struct EditLinksView: View {
                 Button("Cancel") { done(false) }.keyboardShortcut(.cancelAction)
                 Button("OK") { done(true) }.keyboardShortcut(.defaultAction)
             }
+            if !footnote.isEmpty { Text(footnote).font(.caption).foregroundStyle(.secondary) }
         }
         .padding(20)
         .frame(minWidth: 520, minHeight: 260)

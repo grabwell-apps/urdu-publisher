@@ -20,9 +20,11 @@ public struct CharFormat: Equatable {
     public var spacing: Double = 0
     /// Spacing as per-mille of the size, when stored that way (it follows the size of the run).
     public var spacingPermille: Double?
+    /// Language (0x7F08): 0 Urdu, 1 English (InPage 4.1's Language list; what it changes on the page isn't known).
     public var language = 1
-    /// SubLanguage (0x7F0E): 0 Urdu, 1 Arabic, 2 Persian (hypothesis: the Character dialog's Language list, "Type of
-    /// sublanguage -- Urdu, Arabic, Persian", and InPage 1 digits read as Urdu for 0 and 2).
+    /// SubLanguage (0x7F0E): 0 Urdu, 1 Arabic, 2 Persian (hypothesis from a leftover tooltip, "Type of sublanguage --
+    /// Urdu, Arabic, Persian", and InPage 1 digits read as Urdu for 0 and 2). No InPage 4.1 control sets it; we read
+    /// it for letter and digit shapes, and Format › Number Shapes writes it.
     public var subLanguage = 0
     /// Outline (0x7F0A) and baseline shift in points (0x7F05; stored absolute or as a per-mille of the size).
     public var outline = false
@@ -120,13 +122,14 @@ public struct TableFormat: Equatable, Hashable {
 }
 
 /// One tab stop (record 0x7F93): position in points from the column's start edge (the right edge in right-to-left
-/// paragraphs), alignment 0 left/start, 1 right/end, 2 centre, 3 decimal, 4 comma, and a leader character (0 = none).
+/// paragraphs), alignment 0 left/start, 1 right/end, 2 centre, 3 decimal, 4 comma, and a leader: free text of up to
+/// four characters, repeated across the tab's room ("" = none; InPage 4.1, C-20).
 public struct TabStop: Equatable, Hashable {
     public var position: Double
     public var alignment: Int
-    public var leader: UInt16
-    public init(position: Double, alignment: Int = 0, leader: UInt16 = 0) {
-        self.position = position; self.alignment = alignment; self.leader = leader
+    public var leader: String { didSet { if leader != TabLeader.kept(leader) { leader = TabLeader.kept(leader) } } }
+    public init(position: Double, alignment: Int = 0, leader: String = "") {
+        self.position = position; self.alignment = alignment; self.leader = TabLeader.kept(leader)
     }
 }
 
@@ -224,8 +227,9 @@ public struct ListDefaults: Equatable, Codable {
 }
 
 /// Tab stop records (0x7F93, 16 bytes): position (4 bytes), alignment (2; 1000 removes the stop at that
-/// position), then four 2-byte fields and 2 zero bytes. A record at position 0x3FFF7FFF changes nothing. The
-/// leader is kept in bytes 6–7 (hypothesis: InPage's leader field is one of the four, not yet known which).
+/// position), then the leader's four 2-byte characters (bytes 6–13; code (4.1, not confirmed): the first four
+/// characters of the free-text leader) and 2 zero bytes. A record at position 0x3FFF7FFF changes nothing (the
+/// samples' placeholders hold leftover bytes there, never read).
 public enum TabRecords {
     public static let remove = 1000
     public static let limit = 30
@@ -235,23 +239,32 @@ public enum TabRecords {
             let raw = r.value.i32(at: 0)
             guard raw != 0x3FFF_7FFF, raw < 0x3FFF_FFFF else { continue }
             let pos = points(raw), align = Int(r.value.u16(at: 4))
-            let leader = r.value.count >= 8 ? r.value.u16(at: 6) : 0
+            let leader = Self.leader(r.value)
             if let k = tabs.firstIndex(where: { abs($0.position - pos) < 0.0001 }) {
-                if align == remove { tabs.remove(at: k) } else { tabs[k] = TabStop(position: pos, alignment: align, leader: knownLeader(leader)) }
+                if align == remove { tabs.remove(at: k) } else { tabs[k] = TabStop(position: pos, alignment: align, leader: leader) }
             } else if align != remove && tabs.count < limit {
-                tabs.append(TabStop(position: pos, alignment: align, leader: Self.knownLeader(leader)))
+                tabs.append(TabStop(position: pos, alignment: align, leader: leader))
                 tabs.sort { $0.position < $1.position }
             }
         }
     }
 
-    static func knownLeader(_ l: UInt16) -> UInt16 { [0x2E, 0x2D, 0x5F].contains(l) ? l : 0 }
+    /// The leader in bytes 6–13: up to four 2-byte characters, ending at the first 0.
+    static func leader(_ v: [UInt8]) -> String {
+        var units: [UInt16] = []
+        for o in stride(from: 6, to: min(14, v.count - 1), by: 2) {
+            let u = v.u16(at: o)
+            if u == 0 { break }
+            units.append(u)
+        }
+        return TabLeader.kept(String(decoding: units, as: UTF16.self))
+    }
 
     public static func record(_ t: TabStop) -> Record {
         var v = [UInt8](repeating: 0, count: 16)
         v.putI32(Int32((t.position * 2000).rounded()), at: 0)
         v.put16(UInt16(clamping: t.alignment), at: 4)
-        v.put16(t.leader, at: 6)
+        for (k, u) in t.leader.utf16.prefix(TabLeader.limit).enumerated() { v.put16(u, at: 6 + 2 * k) }
         return Record(code: 0x7F93, value: v)
     }
 

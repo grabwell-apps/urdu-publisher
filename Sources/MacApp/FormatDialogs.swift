@@ -41,6 +41,24 @@ struct FontField: View {
     }
 }
 
+/// The size list beside a size field (InPage 4.1's: 7–72 pt); the first entry at or above the size shown is
+/// ticked, as 4.1's list marks it. Any size can still be typed in the field.
+struct SizeListMenu: View {
+    let size: Double
+    let pick: (Double) -> Void
+
+    var body: some View {
+        Menu {
+            ForEach(SizeList.sizes, id: \.self) { s in
+                Button { pick(s) } label: {
+                    if SizeList.marked(for: size) == s { Label(s.formatted(), systemImage: "checkmark") } else { Text(s.formatted()) }
+                }
+            }
+        } label: { Image(systemName: "chevron.up.chevron.down") }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+    }
+}
+
 /// Format › Character… (InPage's Character dialog): the fields our files and renderer support. Only the
 /// fields the user changes are applied, so a selection with mixed formatting keeps what isn't touched.
 struct CharacterDialog: View {
@@ -62,7 +80,7 @@ struct CharacterDialog: View {
             spacing = f.char.size > 0 ? (f.char.spacing / f.char.size * 1000).rounded() / 10 : 0
             scaling = (f.char.widthPermille / 10 * 10).rounded() / 10
             baselineShift = f.char.baselineShift
-            language = f.char.subLanguage
+            language = f.char.language
         }
     }
 
@@ -81,7 +99,7 @@ struct CharacterDialog: View {
         var c = CharChange()
         if v.urduFont != start.urduFont, !v.urduFont.isEmpty { c.urduFont = v.urduFont }
         if v.latinFont != start.latinFont, !v.latinFont.isEmpty { c.latinFont = v.latinFont }
-        if v.size != start.size { c.size = min(1024, max(1, v.size)) }
+        if v.size != start.size { c.size = SizeList.clamped(v.size) }
         if v.bold != start.bold { c.bold = v.bold }
         if v.italic != start.italic { c.italic = v.italic }
         if v.outline != start.outline { c.outline = v.outline }
@@ -90,9 +108,9 @@ struct CharacterDialog: View {
         if v.emphasis != start.emphasis { c.emphasis = v.emphasis }
         if v.colour != start.colour { c.colourIndex = v.colour }
         if v.spacing != start.spacing { c.spacingPercent = v.spacing }
-        if v.scaling != start.scaling { c.widthPercent = min(400, max(10, v.scaling)) }
+        if v.scaling != start.scaling { c.widthPercent = FormatSteps.clampedScaling(v.scaling) }
         if v.baselineShift != start.baselineShift { c.baselineShift = v.baselineShift }
-        if v.language != start.language { c.subLanguage = v.language }
+        if v.language != start.language { c.language = v.language }
         return c
     }
 
@@ -105,12 +123,7 @@ struct CharacterDialog: View {
                 LabeledContent("Size") {
                     HStack(spacing: 4) {
                         MeasureField(title: "", points: $v.size, character: true).labelsHidden()
-                        Menu {
-                            ForEach([9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 48, 60, 72], id: \.self) { s in
-                                Button("\(s)") { v.size = Double(s) }
-                            }
-                        } label: { Image(systemName: "chevron.up.chevron.down") }
-                            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                        SizeListMenu(size: v.size) { v.size = $0 }
                     }
                 }
                 LabeledContent("Style") {
@@ -122,9 +135,9 @@ struct CharacterDialog: View {
                 }
                 Picker("Emphasis", selection: $v.emphasis) {
                     ForEach(PageRenderer.Emphasis.names.indices, id: \.self) { i in
-                        Text(LocalizedStringKey(PageRenderer.Emphasis.names[i])).tag(i)
+                        Text(LocalizedStringKey(PageRenderer.Emphasis.names[i])).tag(PageRenderer.Emphasis.values[i])
                     }
-                    if !PageRenderer.Emphasis.names.indices.contains(start.emphasis) {
+                    if !PageRenderer.Emphasis.values.contains(start.emphasis) {
                         Text("Other (\(start.emphasis))").tag(start.emphasis)
                     }
                 }
@@ -145,14 +158,15 @@ struct CharacterDialog: View {
                 }
                 .help("Always: justified text in a Naskh font stretches with kashidas even when Format › Auto Kashida is off.")
                 number("Spacing", $v.spacing, unit: "% of size")
-                number("Scaling", $v.scaling, unit: "%")
+                number("Scaling", $v.scaling, unit: "% (10–2000)")
                 MeasureField(title: "Baseline shift", points: $v.baselineShift, percentOf: v.size, character: true)
+                // InPage 4.1's Language list (0x7F08). Arabic and Persian shapes come from Format › Number Shapes.
                 Picker("Language", selection: $v.language) {
-                    Text("Urdu").tag(0); Text("Arabic").tag(1); Text("Persian").tag(2)
-                    if !(0...2).contains(start.language) { Text("Other (\(start.language))").tag(start.language) }
+                    ForEach(TextLanguage.names.indices, id: \.self) { i in Text(LocalizedStringKey(TextLanguage.names[i])).tag(i) }
+                    if !TextLanguage.names.indices.contains(start.language) { Text("Other (\(start.language))").tag(start.language) }
                 }
             }
-            Text("Baseline shift moves text down (negative: up); as in InPage, Nastaliq text stays on the line. Language gives Arabic or Persian letter and digit forms where the font has them.")
+            Text("Baseline shift moves text down (negative: up); as in InPage, Nastaliq text stays on the line. Language marks the text as Urdu or English, as InPage does.")
                 .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer()
@@ -260,10 +274,13 @@ struct ParagraphDialog: View {
                     Toggle("Keep with next paragraph", isOn: $v.keepWithNext)
                     Stepper("Widows: \(v.widows)", value: $v.widows, in: 0...9)
                     Stepper("Orphans: \(v.orphans)", value: $v.orphans, in: 0...9)
+                    // InPage 4.1's Breaks list (0x7F89 = 0–6). Section starts a page-numbering section (in documents
+                    // with a section table) and Chapter a chapter; neither moves the paragraph.
                     Picker("Start", selection: $v.startAt) {
                         Text("Anywhere").tag(0); Text("In a new column").tag(1); Text("On a new page").tag(2)
                         Text("On an odd page").tag(3); Text("On an even page").tag(4)
-                        if !(0...4).contains(start.startAt) { Text("Other (\(start.startAt))").tag(start.startAt) }
+                        Text("Section").tag(ParagraphBreak.section); Text("Chapter").tag(ParagraphBreak.chapter)
+                        if !ParagraphBreak.names.indices.contains(start.startAt) { Text("Other (\(start.startAt))").tag(start.startAt) }
                     }
                 }
                 Section("Other") {

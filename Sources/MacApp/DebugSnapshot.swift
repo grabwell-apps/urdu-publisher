@@ -9,6 +9,12 @@ import UniformTypeIdentifiers
 /// position n through the same path as the story editor, and with `-DebugSaveTo /path.inp` saves the result.
 /// Not shown in any menu.
 enum DebugSnapshot {
+    /// A tab leader in a debug step: a number is a character code (46 = "."), anything else the leader's text.
+    static func debugLeader(_ s: String) -> String {
+        if let n = UInt16(s) { return n == 0 ? "" : String(decoding: [n], as: UTF16.self) }
+        return s
+    }
+
     /// Runs `body` after `delay` seconds, and then only once no text recognition is running.
     static func afterIdle(_ delay: Double, _ body: @escaping @MainActor () -> Void) {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
@@ -120,6 +126,16 @@ enum DebugSnapshot {
                     NSLog("saveerror %@: %@ | %@ | options: %@", kind, e.localizedDescription,
                           e.localizedRecoverySuggestion ?? "", (e.localizedRecoveryOptions ?? []).joined(separator: ", "))
                 }
+                // -DebugAutoSave YES: one auto-save run once the other steps have edited (as the timer would), then
+                // report each document.
+                if UserDefaults.standard.bool(forKey: "DebugAutoSave") { DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                    AutoSaver.shared.saveAll {
+                        for d in NSDocumentController.shared.documents {
+                            NSLog("autosave run done: %@ edited %@", d.fileURL?.path ?? d.displayName ?? "",
+                                  d.isDocumentEdited ? "yes" : "no")
+                        }
+                    }
+                } }
                 // -DebugSave YES: File › Save, then report whether the file is there.
                 if UserDefaults.standard.bool(forKey: "DebugSave") {
                     doc.save(nil)
@@ -264,25 +280,31 @@ enum DebugSnapshot {
                     NSLog("keyboard view: %@", spec)
                 }
             }
-            // -DebugUserKeyboard "1:Phonetic:1=ص,1^=س" (with -KeyboardsFolder /tmp/…): makes user keyboard 1 from Phonetic,
-            // puts characters on keys (hex key code; ^ = upper half) and saves it. -DebugKeyboardEditor 1 pictures the
-            // editor as <snapshot>-sheet.png.
+            // -DebugUserKeyboard "1:Phonetic:1=ص,1^=س,2^=,3*" (with -KeyboardsFolder /tmp/…): makes user keyboard 1 from
+            // Phonetic, puts characters on keys (hex key code; ^ = upper half), clears a half with an empty value (a
+            // double-click there) or a whole key with * (right-click › Clear Key), and saves it. -DebugKeyboardEditor 1
+            // pictures the editor as <snapshot>-sheet.png; -DebugKeyboardEditorPrint /x.pdf prints it to that PDF.
             if let spec = UserDefaults.standard.string(forKey: "DebugUserKeyboard") {
                 let parts = spec.split(separator: ":", maxSplits: 2).map(String.init)
                 if parts.count >= 2, let slot = Int(parts[0]) {
                     let m = UserKeyboardModel(slot: slot)
                     m.start(from: parts[1])
                     for put in (parts.count > 2 ? parts[2] : "").split(separator: ",") {
-                        let kv = put.split(separator: "=", maxSplits: 1).map(String.init)
-                        guard kv.count == 2 else { continue }
+                        let kv = put.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
                         let upper = kv[0].hasSuffix("^")
-                        if let code = UInt16(kv[0].replacingOccurrences(of: "^", with: ""), radix: 16) { m.put(kv[1], on: code, upper: upper) }
+                        guard let code = UInt16(kv[0].replacingOccurrences(of: "^", with: "").replacingOccurrences(of: "*", with: ""), radix: 16) else { continue }
+                        if kv.count == 1, kv[0].hasSuffix("*") { m.clear(code) }
+                        else if kv.count == 2, kv[1].isEmpty { m.clear(code, upper: upper) }
+                        else if kv.count == 2 { m.put(kv[1], on: code, upper: upper) }
                     }
                     m.save()
                 }
             }
             if let slot = UserDefaults.standard.object(forKey: "DebugKeyboardEditor").flatMap({ Int("\($0)") }) {
                 UserKeyboardWindow.snapshot(slot: slot, to: URL(fileURLWithPath: path.replacingOccurrences(of: ".png", with: "-sheet.png")))
+                if let pdf = UserDefaults.standard.string(forKey: "DebugKeyboardEditorPrint") {
+                    UserKeyboardWindow.print(UserKeyboardModel(slot: slot).keyboard, toPDF: pdf)
+                }
             }
             // -DebugInstallKeyboards "Phonetic,Sindhi" -KeyboardLayoutsFolder /tmp/…: writes those .keylayout files there.
             if let spec = UserDefaults.standard.string(forKey: "DebugInstallKeyboards"),
@@ -354,9 +376,11 @@ enum DebugSnapshot {
                         m.selected = SymbolChoice(text: text, font: m.tab == .font ? m.family : nil)
                     case "shortcut": m.shortcut = value.isEmpty ? nil : value
                     case "insert": m.insert()
-                    case "press":
-                        let code = SymbolShortcuts.keyCodes.first(where: { $0.value == value })?.key ?? 0
-                        if let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.control, .option],
+                    case "press", "presso":     // press=K: Control-Option-K; presso=K: Option-K
+                        let code = (parts[0] == "press" ? SymbolShortcuts.keyCodes : SymbolShortcuts.optionKeyCodes)
+                            .first(where: { $0.value == value })?.key ?? 0
+                        let mods: NSEvent.ModifierFlags = parts[0] == "press" ? [.control, .option] : [.option]
+                        if let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: mods,
                                                     timestamp: 0, windowNumber: w.windowNumber, context: nil,
                                                     characters: "", charactersIgnoringModifiers: value.lowercased(),
                                                     isARepeat: false, keyCode: code) {
@@ -378,7 +402,7 @@ enum DebugSnapshot {
                     }
                 }
             }
-            // -DebugStory "on;select=0,5;type=…;keys=slam;bold;undo;find=…;print=/x.pdf;prompt;off" (-DebugTypeAt n for
+            // -DebugStory "on;select=0,5;type=…;keys=slam;bold;undo;find=…;print=/x.pdf;off" (-DebugTypeAt n for
             // the story): Story Editor steps, each logged; the Story Editor is pictured as <snapshot>-sheet.png.
             if let spec = UserDefaults.standard.string(forKey: "DebugStory"), let wc, let w = wc.window {
                 let at = UserDefaults.standard.integer(forKey: "DebugTypeAt")
@@ -421,19 +445,6 @@ enum DebugSnapshot {
                             op.showsProgressPanel = false
                             NSLog("story print: %@", op.run() ? "done" : "failed")
                         }
-                    case "prompt":
-                        mode?.startPrompting()
-                        for key in value {        // + faster, - slower, v reads on, ^ goes back
-                            let (chars, code): (String, UInt16) = key == "v" ? (String(UnicodeScalar(NSDownArrowFunctionKey)!), 0x7D)
-                                : key == "^" ? (String(UnicodeScalar(NSUpArrowFunctionKey)!), 0x7E) : (String(key), key == "+" ? 0x45 : 0x4E)
-                            if let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: key == "v" || key == "^" ? [.function, .numericPad] : [.numericPad],
-                                                        timestamp: 0, windowNumber: w.windowNumber, context: nil, characters: chars,
-                                                        charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code) { tv?.keyDown(with: e) }
-                        }
-                        let y0 = mode?.scrollView.contentView.bounds.origin.y ?? 0
-                        RunLoop.main.run(until: Date().addingTimeInterval(1.0))
-                        NSLog("prompting: moved %.0f pt in 1 s", (mode?.scrollView.contentView.bounds.origin.y ?? 0) - y0)
-                        mode?.stopPrompting()
                     default: break
                     }
                     let r = wc.storyMode?.textView.selectedRange()
@@ -451,10 +462,22 @@ enum DebugSnapshot {
                 }
             }
             // -DebugInsertDate "ur-full" (-DebugTypeAt n): Insert › Date & Time with that format, without the sheet.
+            // -DebugPrompting "start;v;ticks=100;+;space;ticks=50;spaceup;pgdn;ctrl-pgup;esc" (-DebugTypeAt n for the
+            // story; after -DebugStory "on" it prompts the Story Editor's story): headless, nothing is shown.
+            if let spec = UserDefaults.standard.string(forKey: "DebugPrompting"), let wc {
+                if UserDefaults.standard.string(forKey: "DebugStory") == nil {
+                    let at = UserDefaults.standard.integer(forKey: "DebugTypeAt")
+                    wc.pagesView.select(at..<at)
+                }
+                PromptingController.debug(spec, controller: wc)
+                let item = NSMenuItem(title: "", action: #selector(DocumentWindowController.togglePrompting(_:)), keyEquivalent: "")
+                _ = wc.validateMenuItem(item)
+                NSLog("prompting: menu reads %@", item.title)
+            }
             if let id = UserDefaults.standard.string(forKey: "DebugInsertDate"), let v = wc?.pagesView,
-               let f = DateFormats.all.first(where: { $0.id == id }) {
+               let f = DateTimeFormats.all.first(where: { $0.id == id }) {
                 v.select(UserDefaults.standard.integer(forKey: "DebugTypeAt")..<UserDefaults.standard.integer(forKey: "DebugTypeAt"))
-                v.insertDate(DateFormats.string(f))
+                v.insertDate(DateTimeFormats.string(f))
             }
             // -DebugOlder /path.inp: Save a Copy for InPage 3 to that file, without the Save panel.
             if let path = UserDefaults.standard.string(forKey: "DebugOlder"), let doc = wc?.inpDocument {
@@ -571,8 +594,9 @@ enum DebugSnapshot {
                     }
                     if cmd.hasPrefix("tabs="), let doc = wc.inpDocument {
                         let tabs = cmd.dropFirst(5).split(separator: ";").map { t -> TabStop in
-                            let v = t.split(separator: "/").compactMap { Double($0) }
-                            return TabStop(position: v[0], alignment: v.count > 1 ? Int(v[1]) : 0, leader: v.count > 2 ? UInt16(v[2]) : 0)
+                            let v = t.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+                            return TabStop(position: Double(v[0]) ?? 0, alignment: v.count > 1 ? Int(v[1]) ?? 0 : 0,
+                                           leader: v.count > 2 ? Self.debugLeader(v[2]) : "")
                         }
                         doc.setTabs(tabs, defaultTab: nil)
                         continue
@@ -581,11 +605,12 @@ enum DebugSnapshot {
                     // first); tabsel=N selects stop N (also checks the view's hit test at that stop).
                     if cmd.hasPrefix("tabadd=") {
                         if v.tabMode == nil { v.toggleTabMode(nil) }
-                        let a = cmd.dropFirst(7).split(separator: "/").compactMap { Double($0) }
+                        let raw = cmd.dropFirst(7).split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+                        let a = raw.compactMap { Double($0) }
                         if let m = v.tabMode {
                             m.select(nil)
                             m.alignment = a.count > 1 ? Int(a[1]) : 0
-                            m.leader = a.count > 2 ? UInt16(a[2]) : 0
+                            m.leader = raw.count > 2 ? Self.debugLeader(raw[2]) : ""
                             m.position = a[0]
                             m.commitPosition()
                         }
@@ -939,7 +964,11 @@ enum DebugSnapshot {
                         guard kv.count == 2, let p = viewPoint(kv[1]), let h = v.textBoxHit(at: p) else { continue }
                         v.tool = kv[0] == "link" ? .link : .unlink
                         if kv[0] == "unlink" { NSLog("Unlink %@: %d", "\(h.ref)", wc.inpDocument?.delinkTextBox(h.ref) == true ? 1 : 0) }
-                        else if let a = v.linkSource { NSLog("Link: %d", wc.inpDocument?.linkTextBoxes(from: a, to: h.ref) == true ? 1 : 0); v.linkSource = nil }
+                        else if let a = v.linkSource {
+                            let result = wc.inpDocument?.linkTextBoxes(from: a, to: h.ref) ?? .refused
+                            if result == .chainHasText { v.emptyChainOnly() }
+                            NSLog("Link: %@", "\(result)"); v.linkSource = nil
+                        }
                         else { v.linkSource = h.ref }
                         if let main = wc.inpDocument?.file?.main {
                             NSLog("Chains: %@", main.storyIndexes.indices.map { main.chainBoxes(story: $0) }.filter { $0.count > 1 }
@@ -991,6 +1020,23 @@ enum DebugSnapshot {
                         if let o = v.selectedObjectRects().first?.object, let pts = o.polygonPoints {
                             NSLog("Corners: %@", pts.map { String(format: "%.0f,%.0f", $0.x, $0.y) }.joined(separator: " "))
                         }
+                    case "turnkeys":
+                        // turnkeys=up,down,opt-up,left,delete,…: keys pressed with the Rotation tool; logs the angles
+                        v.tool = .rotate
+                        let keys: [String: (Int, UInt16)] = ["left": (NSLeftArrowFunctionKey, 123), "right": (NSRightArrowFunctionKey, 124),
+                                                             "down": (NSDownArrowFunctionKey, 125), "up": (NSUpArrowFunctionKey, 126),
+                                                             "delete": (NSDeleteCharacter, 51)]
+                        for k in (kv.count == 2 ? kv[1] : "").split(separator: ",") {
+                            let name = k.hasPrefix("opt-") ? String(k.dropFirst(4)) : String(k)
+                            guard let (ch, code) = keys[name], let u = UnicodeScalar(ch), let w = wc.window,
+                                  let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: k.hasPrefix("opt-") ? [.option] : [],
+                                                           timestamp: 0, windowNumber: w.windowNumber, context: nil, characters: String(u),
+                                                           charactersIgnoringModifiers: String(u), isARepeat: false, keyCode: code) else { continue }
+                            v.rotationKeyDown(e)
+                        }
+                        NSLog("Turned by keys: %@; undo '%@'", v.selectedObjectRects().map {
+                            String(format: "%d/%d angle %.3f centre %.2f,%.2f", $0.ref.group, $0.ref.index, $0.object.angle, $0.rect.midX, $0.rect.midY)
+                        }.joined(separator: "; "), v.document?.undoManager?.undoActionName ?? "")
                     case "rotate":
                         // rotate=PAGE:X,Y,DEG turns the picks about that pivot with the Rotation tool; with @show the
                         // turn is left being dragged (for the snapshot)
@@ -1176,7 +1222,13 @@ enum DebugSnapshot {
                         v.tool = .text
                         switch kv[0] {
                         case "indexentry":
-                            if let doc = v.document, !parts.isEmpty { doc.markIndexEntry(main: parts[0], sub: parts.count > 1 ? parts[1] : "", at: v.selection.upperBound) }
+                            // Through the floating Index Entry window: opened from the selection (logs the main entry
+                            // it starts with), then the entry typed and Mark pressed; indexentry alone only opens it.
+                            IndexEntryPanel.shared.show(from: v)
+                            if !parts.isEmpty {
+                                IndexEntryModel.shared.main = parts[0]; IndexEntryModel.shared.sub = parts.count > 1 ? parts[1] : ""
+                                IndexEntryModel.shared.mark()
+                            }
                         case "markall":
                             if let doc = v.document, !parts.isEmpty { doc.markAllIndexEntries(main: parts[0], sub: parts.count > 1 ? parts[1] : "") }
                         case "autoindex": v.document?.autoIndex(URL(fileURLWithPath: value))
@@ -1192,7 +1244,9 @@ enum DebugSnapshot {
                         case "generateindex": v.generateIndex(nil)
                         case "generatecontents": v.generateContents(nil)
                         case "indexflags": v.showIndexEntries = true
-                        case "indexsheet": v.debugPicture(AnyView(IndexEntrySheet(start: "لاہور") { _ in }), suffix: "indexentry")
+                        case "indexsheet":
+                            IndexEntryModel.shared.main = "لاہور"; IndexEntryModel.shared.sub = ""
+                            v.debugPicture(AnyView(IndexEntryView()), suffix: "indexentry")
                         default: break
                         }
                         RunLoop.current.run(until: Date().addingTimeInterval(0.3))
@@ -1203,8 +1257,8 @@ enum DebugSnapshot {
                             NSLog("index: clipboard %@", PagesView.clipboard.string(forType: .string)?.replacingOccurrences(of: "\n", with: "⏎").replacingOccurrences(of: "\t", with: "→") ?? "(empty)")
                         }
                     case "spell", "spellchange", "spellchangeall", "spellignore", "spellignoreall", "spelladd", "spellsuggest",
-                         "spellresume", "spellunderline", "spellsheet", "spellopts", "spellmenu", "spellarrow",
-                         "autosuggest", "complete", "completepick", "correctword", "wordcount", "sorttext", "sortsheet",
+                         "spellresume", "spellback", "spellagain", "spellunderline", "spellsheet", "spellopts", "spellmenu", "spellarrow",
+                         "autosuggest", "complete", "completepick", "correctword", "wordcount", "wordcountwait", "sorttext", "sortsheet",
                          "quran", "quranstep", "quransheet", "saveto":
                         // spell opens the Spell Checker and finds the first word; spellchange[=TEXT] / spellchangeall[=TEXT]
                         // (default: the first suggestion), spellignore, spellignoreall, spelladd, spellsuggest=TEXT and
@@ -1233,14 +1287,20 @@ enum DebugSnapshot {
                             _ = v.completionKeyDown(ret)
                             NSLog("complete: text %@", String(decoding: v.units[max(0, v.selection.lowerBound - 12)..<v.selection.lowerBound], as: UTF16.self))
                         case "correctword": v.correctWord(nil)
-                        case "wordcount": v.showWordCount(nil)
+                        // wordcount opens the Word Count window (logs its rows); wordcountwait logs the rows as they
+                        // are (stars while the text is changing) and again once it has counted on its own.
+                        case "wordcount": v.showWordCount(nil); v.debugPicture(AnyView(WordCountView()), suffix: "wordcount")
+                        case "wordcountwait":
+                            NSLog("word count now: %@ (shown %@)", WordCountModel.shared.values.joined(separator: " "), WordCountPanel.shared.isShown ? "yes" : "no")
+                            RunLoop.current.run(until: Date().addingTimeInterval(WordCountRows.idleDelay + 0.6))
+                            NSLog("word count later: %@", WordCountModel.shared.values.joined(separator: " "))
                         // sorttext[=colon][,keep] sorts the selection's paragraphs (keep: aeraab count); sortsheet pictures the dialog.
                         case "sorttext":
                             let o = Set(value.split(separator: ",").map(String.init))
                             v.document?.sortText(v.selection, delimiter: o.contains("colon") ? .urduColon : .none, ignoreAeraab: !o.contains("keep"))
                             NSLog("sort: text %@", String(decoding: v.units[v.selection.lowerBound..<min(v.units.count, v.selection.lowerBound + 60)].map { $0 == 0x0D ? 0x23 : $0 }, as: UTF16.self))
                         case "sortsheet": v.debugPicture(AnyView(SortTextDialog { _, _ in }), suffix: "sorttext")
-                        // quran=SURA,AYA[,begin] is Quranic Search's Find; quranstep=first|previous|next|last the arrows;
+                        // quran=SURA,AYA[,begin] is Quranic Search's Find; quranstep=previousSura|previousAya|nextAya|nextSura the arrows;
                         // quransheet pictures the panel.
                         case "quran":
                             let n = value.split(separator: ",").map(String.init)
@@ -1248,7 +1308,7 @@ enum DebugSnapshot {
                             q.sura = Int(n.first ?? "") ?? 1; q.aya = n.count > 1 ? Int(n[1]) ?? 1 : 1; q.fromBeginning = n.contains("begin")
                             q.find()
                         case "quranstep":
-                            QuranModel.shared.step(["first": .first, "previous": .previous, "next": .next, "last": .last][value] ?? .next)
+                            QuranModel.shared.arrow(QuranSearch.Arrow(rawValue: value) ?? .nextAya)
                         case "quransheet": v.debugPicture(AnyView(QuranicSearchView()), suffix: "quran")
                         case "saveto":    // saveto=PATH writes the document as it is now (a copy; the document stays as it was)
                             if let doc = v.document { try? Data(try doc.data(ofType: UTType.inpage.identifier)).write(to: URL(fileURLWithPath: value)) }
@@ -1260,6 +1320,13 @@ enum DebugSnapshot {
                         case "spelladd": m.add()
                         case "spellsuggest": m.changeTo = value; m.suggest(); NSLog("spell: suggest %@", m.suggestions.joined(separator: ", "))
                         case "spellresume": m.resume()
+                        // spellback: the panel comes forward after the selection moved (pauses: Change reads Resume);
+                        // spellagain: Edit › Spelling with the panel open. Both log the buttons.
+                        case "spellback", "spellagain":
+                            if kv[0] == "spellback" { m.panelBecameKey() } else { m.spellingChosenAgain() }
+                            NSLog("spell: buttons %@; word '%@'", SpellPanelButtons.Button.allCases.map { b in
+                                (b == .change && SpellPanelButtons.changeIsResume(paused: m.needsResume) ? "resume" : "\(b)")
+                                    + (SpellPanelButtons.enabled(b, paused: m.needsResume) ? "" : "(off)") }.joined(separator: " "), m.word)
                         case "spellopts":
                             let on = Set(value.split(separator: ",").map(String.init))
                             var o = SpellChecker.Options()
@@ -1296,7 +1363,7 @@ enum DebugSnapshot {
                         // Print and export (L): see PagesView.outputDebugStep.
                         v.outputDebugStep(String(kv[0]), kv.count == 2 ? String(kv[1]) : "")
                     case "zoomto", "zoomfield", "rightbutton", "rightzoom", "invisibles", "greek", "greekpics", "contextmenu",
-                         "rulers", "userguide", "rulerdrop", "guidemove", "guidesheet", "gridguides", "lockguides", "origin",
+                         "rulers", "userguide", "rulerdrop", "guidemove", "guidesheet", "gridguides", "lockguides", "snapguides", "guideswitches", "origin",
                          "originbox", "units", "direction", "toolstrip", "toolpick", "ribbonfocus", "cascade", "tile", "master":
                         // zoomto=PERCENT; zoomfield=TEXT types it in the view field and presses Return; rightbutton=menu|zoom
                         // (unsaved); rightzoom=PAGE:X,Y[,shift] right-clicks there; invisibles; greek=PT; greekpics;
@@ -1323,9 +1390,12 @@ enum DebugSnapshot {
                         case "greekpics": ViewSettings.greekPictures = true
                         case "contextmenu": NSLog("view: menu %@", v.contextMenu().items.map { $0.isSeparatorItem ? "—" : $0.title }.joined(separator: " | "))
                         case "rulers":
+                            c?.scrollView.tile(); c?.scrollView.tile()      // laid out again: nothing may move twice
                             let h = c?.scrollView.horizontalRulerView, vr = c?.scrollView.verticalRulerView
-                            NSLog("view: rulers visible %@ h %@ v %@ origin box %@ scale %@", "\(c?.scrollView.rulersVisible ?? false)",
-                                  "\(h?.frame ?? .zero)", "\(vr?.frame ?? .zero)", "\((h as? PageRuler)?.originBox ?? .zero)",
+                            NSLog("view: rulers visible %@ h %@ v %@ (%@ of the pages %@, scroll bar %@) origin box %@ scale %@", "\(c?.scrollView.rulersVisible ?? false)",
+                                  "\(h?.frame ?? .zero)", "\(vr?.frame ?? .zero)", c?.scrollView.verticalRulerOnRight == true ? "right" : "left",
+                                  "\(c?.scrollView.contentView.frame ?? .zero)", "\(c?.scrollView.verticalScroller?.frame ?? .zero)",
+                                  "\((h as? PageRuler)?.originBox ?? .zero)" + " [v in \(vr?.superview.map { String(describing: type(of: $0)) } ?? "-") \(vr?.superview?.frame ?? .zero), clip \(c?.scrollView.contentView.frame ?? .zero) insets \(c.map { "\($0.scrollView.contentView.contentInsets.left),\($0.scrollView.contentView.contentInsets.top),\($0.scrollView.contentView.contentInsets.right) auto \($0.scrollView.automaticallyAdjustsContentInsets) style \($0.scrollView.scrollerStyle.rawValue) doc \($0.pagesView.frame)" } ?? ""), dir \(c?.scrollView.userInterfaceLayoutDirection.rawValue ?? -1)]",
                                   v.rulerScale().map { "\($0.perUnit) per unit, label every \($0.labelStep), \($0.ticks) ticks" } ?? "none")
                         case "userguide":
                             let a = value.split(separator: ",")
@@ -1339,7 +1409,7 @@ enum DebugSnapshot {
                             let a = value.split(separator: ">")
                             if a.count == 2, let p = pt(a[0]), let g = v.userGuideHit(at: p) {
                                 let q = pt(a[1]) ?? CGPoint(x: -10_000, y: -10_000)
-                                if !ViewSettings.lockGuides { v.finishGuideDrag(g, at: q) } else { NSLog("view: guides locked") }
+                                if !v.guidesLocked { v.finishGuideDrag(g, at: q) } else { NSLog("view: guides locked") }
                             } else { NSLog("view: no guide at %@", String(a.first ?? "")) }
                         case "guidesheet":
                             let r = v.renderer
@@ -1363,7 +1433,24 @@ enum DebugSnapshot {
                                 }
                                 v.document?.setUserGuides(lists)
                             }
-                        case "lockguides": ViewSettings.lockGuides = true
+                        case "lockguides": v.toggleLockGuides(nil)
+                        case "snapguides": v.toggleSnapToGuides(nil)
+                        // guideswitches: every document window's Show Guides, Snap to Guides and Lock Guides, and
+                        // the menu ticks the front window gives.
+                        case "guideswitches":
+                            for case let other as DocumentWindowController in NSDocumentController.shared.documents.flatMap(\.windowControllers) {
+                                let p = other.pagesView
+                                NSLog("view: guides %@ shown %@ snap %@ locked %@", other.inpDocument?.displayName ?? "-",
+                                      "\(p.showGuides)", "\(p.snapsToGuides)", "\(p.guidesLocked)")
+                            }
+                            for (title, sel) in [("Snap to Guides", #selector(PagesView.toggleSnapToGuides(_:))),
+                                                 ("Lock Guides", #selector(PagesView.toggleLockGuides(_:)))] {
+                                // The menus validate against the front window's page view (the responder chain).
+                                let front = NSApp.orderedWindows.compactMap { $0.windowController as? DocumentWindowController }.first?.pagesView ?? v
+                                let item = NSMenuItem(title: title, action: sel, keyEquivalent: "")
+                                _ = front.validateMenuItem(item)
+                                NSLog("view: menu %@ %@ for %@", title, item.state == .on ? "ticked" : "not ticked", front.document?.displayName ?? "-")
+                            }
                         case "origin":
                             if value == "reset" { v.setRulerOrigin(nil) } else if let p = pt(Substring(value)) { v.setRulerOrigin(at: p) }
                         case "originbox": break
@@ -1472,9 +1559,12 @@ enum DebugSnapshot {
                         guard let n = nums.first.map({ Int($0) }) else { continue }
                         v.tool = .text
                         v.insertObjectLock(n)
-                        if let m = v.document?.file?.main, let ref = m.anchorableObject(numbered: UInt32(n)),
+                        if let m = v.document?.file?.main, let ref = UInt32(exactly: n).flatMap({ m.anchorableObject(numbered: $0) }),
                            let f = m.placedObjects(group: ref.group)[ref.index].bounds {
                             NSLog("Anchored %d: %d/%d at %.1f,%.1f", n, ref.group, ref.index, f.minX, f.minY)
+                        } else {
+                            NSLog("Object Lock %d: no object has it; markers %@", n,
+                                  (v.document?.file?.main.objectLockMarkers.map { "\($0.number)" } ?? []).joined(separator: " "))
                         }
                     case "caret":
                         // caret=POS puts the caret at a text position, and `typed=TEXT` types there
@@ -1726,7 +1816,7 @@ enum DebugSnapshot {
                 return
             }
             // A debug edit must not leave a "save changes?" prompt in the way of quitting.
-            let wait = UserDefaults.standard.bool(forKey: "DebugSave")
+            let wait = UserDefaults.standard.bool(forKey: "DebugSave") || UserDefaults.standard.bool(forKey: "DebugAutoSave")
                 || UserDefaults.standard.string(forKey: "DebugSaveAs") != nil ? 1.5 : 0
             DispatchQueue.main.asyncAfter(deadline: .now() + wait) {
                 for d in NSDocumentController.shared.documents { d.updateChangeCount(.changeCleared) }

@@ -56,22 +56,27 @@ extension PagesView {
     @IBAction func lowerBaseline(_ sender: Any?) {
         char(String(localized: "Baseline Shift")) { c, f in c.baselineShift = (f.char.baselineShift + 1).rounded() }
     }
-    /// Scaling steps (InPage's Ctrl+Shift+F7 / F8): 5% per press (our step; InPage's isn't recorded), 10–400%.
+    /// Scaling steps (InPage 4.1's Ctrl+Shift+F8 narrower / F7 wider): 5% per press, within 10–2000%.
     @IBAction func narrowerText(_ sender: Any?) {
-        char(String(localized: "Scaling")) { c, f in c.widthPercent = max(10, (f.char.widthPermille / 10).rounded() - 5) }
+        char(String(localized: "Scaling")) { c, f in c.widthPercent = FormatSteps.scaling(from: f.char.widthPermille, wider: false) }
     }
     @IBAction func widerText(_ sender: Any?) {
-        char(String(localized: "Scaling")) { c, f in c.widthPercent = min(400, (f.char.widthPermille / 10).rounded() + 5) }
+        char(String(localized: "Scaling")) { c, f in c.widthPercent = FormatSteps.scaling(from: f.char.widthPermille, wider: true) }
     }
-    /// Line height steps (InPage's Ctrl+Shift+F5 / F6): 1 pt per press; from automatic, the automatic height.
+    /// Line height steps (InPage 4.1's Ctrl+Shift+F5 / F6): 1,000 units per press (0.5 pt, if the step is in the
+    /// file's 1/2000 pt: a hypothesis); from automatic, the font's own height.
     @IBAction func tighterLeading(_ sender: Any?) {
-        para(String(localized: "Line Height")) { p, f in p.lineSpacing = max(1, (Self.lineHeight(f) - 1).rounded()) }
+        para(String(localized: "Line Height")) { p, f in
+            p.lineSpacing = FormatSteps.lineSpacing(current: f.para.lineSpacing, automaticHeight: Self.fontHeight(f), looser: false)
+        }
     }
     @IBAction func looserLeading(_ sender: Any?) {
-        para(String(localized: "Line Height")) { p, f in p.lineSpacing = (Self.lineHeight(f) + 1).rounded() }
+        para(String(localized: "Line Height")) { p, f in
+            p.lineSpacing = FormatSteps.lineSpacing(current: f.para.lineSpacing, automaticHeight: Self.fontHeight(f), looser: true)
+        }
     }
-    static func lineHeight(_ f: SelectionFormat) -> Double {
-        if f.para.lineSpacing > 0 { return f.para.lineSpacing }
+    /// The font's own height at the selection's size (where an automatic line height starts stepping).
+    static func fontHeight(_ f: SelectionFormat) -> Double {
         let m = TypeSettings.lineMetrics(size: f.char.size)
         return m.a + m.d
     }

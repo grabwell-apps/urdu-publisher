@@ -181,11 +181,30 @@ public final class PageRenderer {
     /// Print and export options while a page is drawn for output (nil on screen).
     var drawingOutput: OutputOptions?
 
-    /// What U+0002 (the page number) shows on a group: "#" on a master page, the page's number on a page.
+    /// What U+0002 (the page number) shows on a group: "#" on a master page, the page's number on a page. In a
+    /// file with a section table, Section paragraphs start new numbering sections (SectionNumbering; hypothesis).
     public func pageNumberText(group: Int?) -> String {
         guard let g = group, g >= main.firstPageGroup else { return "#" }
-        return Numbering.pageNumber(setup.firstPageNumber + g - main.firstPageGroup, style: pageNumberStyle)
+        let n = SectionNumbering.number(page: g, firstPage: main.firstPageGroup, sectionStarts: sectionStartGroups,
+                                        table: main.sectionTable, base: (setup.firstPageNumber, pageNumberStyle))
+        return Numbering.pageNumber(n.number, style: n.style)
     }
+
+    /// The page groups of the paragraphs whose break is Section (0x7F89 = 5, their own or their style's), in text
+    /// order; only for files with a section table (nothing else can number by section).
+    public private(set) lazy var sectionStartGroups: [Int] = {
+        guard main.sectionTable != nil else { return [] }
+        var out: [Int] = []
+        var i = 0
+        while i < units.count {
+            if run(at: i)?.para.startAt == ParagraphBreak.section, let c = caret(at: i), pages.indices.contains(c.page) {
+                out.append(pages[c.page].group)
+            }
+            guard let e = units[i...].firstIndex(of: 0x0D) else { break }
+            i = e + 1
+        }
+        return out
+    }()
 
     /// Copies on a page of master text boxes that have no frames of their own there (title boxes, such as a page
     /// number box): the master's columns are drawn in the copy's place.
@@ -298,7 +317,7 @@ public final class PageRenderer {
             var attrs: [NSAttributedString.Key: Any] = [
                 NSAttributedString.Key(kCTFontAttributeName as String): ctFont(r.char, urdu: urdu),
                 NSAttributedString.Key(kCTForegroundColorAttributeName as String):
-                    r.char.underline == Emphasis.reverse ? CGColor(gray: 1, alpha: 1) : cgColour(r.char),
+                    Emphasis.style(r.char.underline) == Emphasis.reverse ? CGColor(gray: 1, alpha: 1) : cgColour(r.char),
             ]
             if (1...6).contains(r.char.hatch) { attrs[PageRenderer.hatchKey] = r.char.hatch }
             else if r.char.outline || r.char.charOutline { attrs[NSAttributedString.Key(kCTStrokeWidthAttributeName as String)] = 100.0 / 75 }   // InPage: a pen 1/75 of the size
@@ -690,24 +709,26 @@ public final class PageRenderer {
         }
     }
 
-    /// Tab leaders: the stop's leader character repeated across the tab's room, in the colour of the text before
-    /// the tab.
+    /// Tab leaders: the stop's leader (up to four characters) repeated across the tab's room as a whole, ending at
+    /// the room's right edge, in the colour of the text before the tab. How InPage repeats a leader of several
+    /// characters wasn't traced; ours repeats the whole string and leaves any part that doesn't fit empty.
     func drawLeaders(_ pl: PlacedLine, in ctx: CGContext) {
         let l = pl.line
         for seg in l.segments where seg.kind == 0x7F00 && seg.count > 0 && seg.right - seg.left > 2 {
             let i = l.textStart + seg.start / 2
             guard let r = run(at: i), r.para.tabs.indices.contains(Int(seg.count) - 1) else { continue }
             let leader = r.para.tabs[Int(seg.count) - 1].leader
-            guard leader > 0x20 else { continue }
-            let font = ctFont(r.char, urdu: false)
-            let one = NSAttributedString(string: String(decoding: [leader], as: UTF16.self), attributes: [
+            guard TabLeader.draws(leader) else { continue }
+            // An Urdu leader (such as ۔) in the Urdu font, others in the Latin one.
+            let font = ctFont(r.char, urdu: leader.unicodeScalars.contains { (0x0600...0x06FF).contains($0.value) || $0.value >= 0xFB50 && $0.value <= 0xFEFF })
+            let one = NSAttributedString(string: leader, attributes: [
                 NSAttributedString.Key(kCTFontAttributeName as String): font,
                 NSAttributedString.Key(kCTForegroundColorAttributeName as String): cgColour(r.char)])
             let unit = CTLineGetTypographicBounds(CTLineCreateWithAttributedString(one), nil, nil, nil)
             let x0 = pl.origin.x + seg.left + 1, x1 = pl.origin.x + seg.right - 1
             guard unit > 0.1, x1 > x0 + unit else { continue }
             let n = Int(((x1 - x0) / unit).rounded(.down))
-            let text = NSAttributedString(string: String(repeating: String(decoding: [leader], as: UTF16.self), count: n),
+            let text = NSAttributedString(string: String(repeating: leader, count: n),
                                           attributes: one.attributes(at: 0, effectiveRange: nil))
             ctx.saveGState()
             ctx.translateBy(x: x1 - Double(n) * unit, y: pl.origin.y + l.baseline)
@@ -720,11 +741,17 @@ public final class PageRenderer {
         }
     }
 
-    /// Emphasis styles of 0x7F04 (the order of InPage's list, a hypothesis beyond 1 = single underline).
+    /// Emphasis styles of 0x7F04. 1 = single underline is seen; the others come from InPage 4.1's Character dialog,
+    /// which lists None, Single, Double, Overline, Box, Pattern, Reverse and stores 0, 1, 2, 7, 3, 4, 5 (not yet
+    /// checked on Windows). 4.1 also adds 8 to a word its spell checker marks, so only the low three bits are a style.
     public enum Emphasis {
-        public static let single = 1, double = 2, overline = 3, box = 4, pattern = 5, reverse = 6
+        public static let single = 1, double = 2, box = 3, pattern = 4, reverse = 5, overline = 7
+        /// The list as InPage shows it, with the value each entry stores.
         public static let names = ["None", "Single Underline", "Double Underline", "Overline", "Box", "Pattern",
                                    "Reverse"]
+        public static let values = [0, single, double, overline, box, pattern, reverse]
+        /// The style part of a stored value.
+        public static func style(_ stored: Int) -> Int { stored & 7 }
     }
 
     /// Lines, boxes and the reverse background for the runs of a segment that carry an emphasis style.
@@ -734,7 +761,7 @@ public final class PageRenderer {
             guard let r = run(at: i) else { return }
             let end = min(s.range.upperBound, max(r.range.upperBound, i + 1))
             defer { i = end }
-            let e = r.char.underline
+            let e = Emphasis.style(r.char.underline)
             guard e != 0, (e == Emphasis.reverse || e == Emphasis.pattern) == behindText else { continue }
             let x0 = min(s.offset(i), s.offset(end)), x1 = max(s.offset(i), s.offset(end))
             let size = r.char.size, y = s.baselineY, g = emphasisGeometry

@@ -17,8 +17,8 @@ import Testing
         var tabs: [TabStop] = []
         TabRecords.apply([TabRecords.record(TabStop(position: 72, alignment: 1)),
                           TabRecords.record(TabStop(position: 36)),
-                          TabRecords.record(TabStop(position: 72, alignment: 2, leader: 0x2E))], to: &tabs)
-        #expect(tabs == [TabStop(position: 36), TabStop(position: 72, alignment: 2, leader: 0x2E)])
+                          TabRecords.record(TabStop(position: 72, alignment: 2, leader: "."))], to: &tabs)
+        #expect(tabs == [TabStop(position: 36), TabStop(position: 72, alignment: 2, leader: ".")])
         TabRecords.apply([TabRecords.removal(at: 36)], to: &tabs)
         #expect(tabs.map(\.position) == [72])
         // The placeholder seen in styles changes nothing.

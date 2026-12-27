@@ -125,10 +125,16 @@ struct ShortcutList: View {
             ("Move the picture in picture mode; take it out", "Arrows; Delete"),
             ("Zoom with the right button (Settings › View)", "Right-click; ⇧ right-click"),
             ("Add objects to the picked ones", "⇧-click"), ("Nudge picked objects", "Arrows; ⌥ arrows for small steps"),
+            ("Turn picked objects 1° with the rotation tool (⌥: 0.1°)", "↑ / ↓"),
             ("Remove or add a polygon corner", "⌥-click"), ("Object dialog, or import into an empty picture box", "Double-click"),
             ("Open Settings", "Double-click the tool strip"), ("Put a guide on the page", "Drag from a ruler"),
             ("Move the ruler origin; reset it", "Drag / double-click the ruler corner"), ("Leave tab or picture mode", "Esc"),
             ("Pick a word suggestion; put it in", "↓ ↑; Return"),
+            ("Prompting: start reading on; go back", "↓ or +; ↑"),
+            ("Prompting: faster or slower, half a step", "+ / − (main keys or keypad)"),
+            ("Prompting: pause while held", "Space"),
+            ("Prompting: stop and jump a screen; to the start or end", "Page Up / Page Down; ⌃Page Up / ⌃Page Down"),
+            ("Prompting: end", "Esc"),
         ].map { Row(command: String(localized: String.LocalizationValue($0.0)), keys: $0.1) }))
         return out
     }
@@ -194,19 +200,16 @@ extension AppDelegate {
 
 // MARK: Feedback
 
+/// Help › Send Feedback…: name, e-mail and feedback, each with a grey hint while empty (InPage 4.1's); Submit is greyed
+/// until all three hold text, and our address check still runs on Submit. The message is written in Mail.
 struct FeedbackForm: View {
-    @State var name = NSFullUserName()
+    @State var name = ""
     @State var email = ""
     @State var text = ""
     @State private var problem: LocalizedStringKey?
     let done: (_ sent: Bool) -> Void
 
-    static func validEmail(_ s: String) -> Bool {
-        let t = s.trimmingCharacters(in: .whitespaces)
-        guard let at = t.firstIndex(of: "@"), at != t.startIndex else { return false }
-        let domain = t[t.index(after: at)...]
-        return !t.contains(" ") && domain.contains(".") && !domain.hasPrefix(".") && !domain.hasSuffix(".")
-    }
+    static func validEmail(_ s: String) -> Bool { FeedbackRules.validEmail(s) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -214,22 +217,30 @@ struct FeedbackForm: View {
             Text("Tell us what works, what doesn't and what you miss. Your message opens in Mail, ready to send.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Form {
-                TextField("Name:", text: $name)
-                TextField("E-mail (required):", text: $email)
+                TextField("Name:", text: $name, prompt: Text("Enter your full name"))
+                TextField("E-mail:", text: $email, prompt: Text("Enter your email address"))
             }
             Text("Feedback:")
-            TextEditor(text: $text).font(.body).frame(minHeight: 160).border(Color.secondary.opacity(0.4))
+            ZStack(alignment: .topLeading) {
+                TextEditor(text: $text).font(.body)
+                if text.isEmpty {
+                    Text("Please provide your valuable feedback here...")
+                        .foregroundStyle(.tertiary).padding(.horizontal, 5).padding(.vertical, 1)
+                        .allowsHitTesting(false)
+                }
+            }
+            .frame(minHeight: 160).border(Color.secondary.opacity(0.4))
             if let problem { Text(problem).font(.footnote).foregroundStyle(.red) }
             HStack {
                 Spacer()
                 Button("Cancel") { done(false) }.keyboardShortcut(.cancelAction)
                 Button("Submit") {
                     if !Self.validEmail(email) { problem = "Type your e-mail address, so we can answer you."; return }
-                    if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { problem = "Type your feedback first."; return }
                     FeedbackWindow.compose(name: name, email: email, text: text)
                     done(true)
                 }
                 .keyboardShortcut(.defaultAction)
+                .disabled(!FeedbackRules.canSubmit(name: name, email: email, text: text))
             }
         }
         .padding(20)
@@ -469,11 +480,13 @@ extension PagesView {
             }
             debugPicture(AnyView(ShortcutList(groups: groups).frame(width: 560, height: 500)), suffix: "shortcuts")
         case "feedback":
+            // Submit as the form would: greyed unless all three fields hold text, then the address check.
             let p = value.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
-            let email = p.count > 1 ? p[1] : ""
-            NSLog("help: feedback e-mail '%@' %@", email, FeedbackForm.validEmail(email) ? "valid" : "refused")
-            if FeedbackForm.validEmail(email) { FeedbackWindow.compose(name: p.first ?? "", email: email, text: p.count > 2 ? p[2] : "") }
-            debugPicture(AnyView(FeedbackForm { _ in }), suffix: "feedback")
+            let name = p.first ?? "", email = p.count > 1 ? p[1] : "", text = p.count > 2 ? p[2] : ""
+            let can = FeedbackRules.canSubmit(name: name, email: email, text: text)
+            NSLog("help: feedback submit %@; e-mail '%@' %@", can ? "on" : "greyed", email, FeedbackForm.validEmail(email) ? "valid" : "refused")
+            if can && FeedbackForm.validEmail(email) { FeedbackWindow.compose(name: name, email: email, text: text) }
+            debugPicture(AnyView(FeedbackForm(name: name, email: email, text: text) { _ in }), suffix: "feedback")
         case "sample":
             if let doc = SampleDocument.open(), let main = doc.file?.main {
                 // sample=PATH also writes it to PATH (for pictures of the app made from our own document).

@@ -33,14 +33,40 @@ extension MainPart {
         return o.kind == 3 && !o.isMasterCopy && !o.isTitleBox && o.records[0x0301] == nil
     }
 
-    /// Linking tool: `to` (the first box of a chain holding no text) joins the chain of `from`, right after it;
-    /// the boxes after `to` in its own chain come along. Returns the start of the joined story, or nil when the
-    /// link can't be made (same chain, `to` isn't the start of an empty chain, a title or automatic box).
-    @discardableResult
-    public mutating func linkTextBoxes(from a: ObjectRef, to b: ObjectRef) -> Int? {
-        guard linkable(a), linkable(b), let si = storyIndex(of: a), let ti = storyIndex(of: b), si != ti else { return nil }
-        let stories = storyIndexes
-        let t = stories[ti]
+    /// What the Linking tool's second click did.
+    public enum LinkResult: Equatable {
+        /// Linked: the stories to compose again (the joined one, and the one a box was detached from).
+        case linked(storyStarts: Set<Int>)
+        /// The box's chain holds text: InPage says "You can link only to an empty Text Chain".
+        case chainHasText
+        /// Can't be linked: the same chain, a title box, a copy of a master's box or the automatic text box.
+        case refused
+    }
+
+    /// Linking tool (InPage 4.1): `to`, a box of a chain holding no text, joins the chain of `from`, right after
+    /// it; the boxes after `to` in its own chain come along. When `to` is in the middle of its chain, it and the
+    /// boxes after it are first detached from that chain (the boxes before it stay an empty chain of their own),
+    /// then linked. InPage's exact condition for detaching isn't resolved; ours is the conservative reading: only
+    /// a chain with no text, and never the chain of `from`.
+    public mutating func linkTextBoxes(from a: ObjectRef, to b: ObjectRef) -> LinkResult {
+        guard linkable(a), linkable(b), let si = storyIndex(of: a), let ti = storyIndex(of: b), si != ti else { return .refused }
+        let t = storyIndexes[ti]
+        guard t.textRange.count <= 1 else { return .chainHasText }
+        guard let head = t.frames.first.flatMap({ frameBox($0.entry) }) else { return .refused }
+        if head != b {
+            guard delinkTextBox(b) != nil else { return .refused }
+        }
+        guard let start = joinEmptyChain(from: a, to: b) else { return .refused }
+        var starts: Set<Int> = [start]
+        if head != b, let k = storyIndex(of: head) { starts.insert(storyIndexes[k].textRange.lowerBound) }
+        return .linked(storyStarts: starts)
+    }
+
+    /// `to`, the first box of an empty chain, joins the chain of `from` right after it. Returns the start of the
+    /// joined story.
+    private mutating func joinEmptyChain(from a: ObjectRef, to b: ObjectRef) -> Int? {
+        guard let ti = storyIndex(of: b) else { return nil }
+        let t = storyIndexes[ti]
         guard t.textRange.count <= 1, let first = t.frames.first, frameBox(first.entry) == b else { return nil }
         // Take the empty story out: its lines, frame entries and end, then its paragraph mark.
         let moved = t.frames.map { e -> FrameEntry in

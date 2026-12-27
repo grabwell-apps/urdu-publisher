@@ -3,16 +3,17 @@ import Composer
 import InpFormat
 import UniformTypeIdentifiers
 
-/// File › Collect for Output…: a new folder holding the document and a file for each of its pictures, with the
-/// pictures' links pointing at those files, ready to hand to a print bureau. InPage copies the picture files the
-/// links name; ours copies them when they are on this Mac and otherwise writes the picture kept inside the
-/// document.
+/// File › Collect for Output…: a new folder holding a copy of the document and a file for each of its pictures,
+/// with the copy's picture links pointing at those files, ready to hand to a print bureau. As in InPage, it saves a
+/// copy: the window keeps the original document, its name and its unsaved changes. InPage copies the picture files
+/// the links name; ours copies them when they are on this Mac and otherwise writes the picture kept inside the
+/// document (Composer's OutputCollection).
 extension InpDocument {
     @IBAction func collectForOutput(_ sender: Any?) {
         guard file != nil, let window = windowForSheet else { NSSound.beep(); return }
         let panel = NSSavePanel()
         panel.title = String(localized: "Collect for Output")
-        panel.message = String(localized: "Name a new folder. The document and copies of its pictures are saved in it.")
+        panel.message = String(localized: "Name a new folder. A copy of the document and copies of its pictures are saved in it.")
         panel.prompt = String(localized: "Collect")
         panel.canCreateDirectories = true
         panel.nameFieldLabel = String(localized: "Folder:")
@@ -40,79 +41,35 @@ extension InpDocument {
             Alerts.run(alert, for: windowForSheet) { _ in }
             return nil
         }
+        guard let f = file else { return nil }
+        let ext = fileType == UTType.inpageTemplate.identifier ? "int" : fileType == UTType.inpageQPS.identifier ? "qps" : "inp"
+        let document = folder.appendingPathComponent(baseName).appendingPathExtension(ext)
+        let plan = OutputCollection.plan(f, folder: folder)
         do {
             try fm.createDirectory(at: folder, withIntermediateDirectories: true)
-            guard let f = file else { return nil }
-            var result = CollectResult(folder: folder, document: folder.appendingPathComponent(baseName + ".inp"))
-            var taken: [String: Data] = [:]            // file name → contents written under it
-            var newPaths: [(PictureLink, String)] = []
-            for link in f.main.pictureLinks {
-                guard let (name, data, copied) = Self.pictureFile(for: link, in: f) else { continue }
-                var fileName = name, n = 2
-                while let existing = taken[fileName.lowercased()], existing != data {
-                    let ext = (name as NSString).pathExtension
-                    fileName = (name as NSString).deletingPathExtension + " \(n)" + (ext.isEmpty ? "" : "." + ext)
-                    n += 1
-                }
-                let target = folder.appendingPathComponent(fileName)
-                if taken[fileName.lowercased()] == nil {
-                    try data.write(to: target)
-                    taken[fileName.lowercased()] = data
-                    if copied { result.copied += 1 } else { result.written += 1 }
-                }
-                newPaths.append((link, target.path))
-            }
-            if !newPaths.isEmpty {
-                changeMain(actionName: String(localized: "Collect for Output"), quiet: true) { main, _ in
-                    for (link, path) in newPaths { main.setPicturePath(group: link.group, object: link.object, to: path) }
-                }
-            }
-            save(to: result.document, ofType: fileType ?? UTType.inpage.identifier, for: .saveAsOperation) { error in
-                if let error { Alerts.present(error, for: self.windowForSheet); return }
-                NSLog("collect: %@, %d pictures copied, %d written from the document", folder.path,
-                      result.copied, result.written)
-                let alert = NSAlert()
-                alert.messageText = String(localized: "The document and its pictures are in “\(folder.lastPathComponent)”.")
-                let pictures = result.copied + result.written
-                if pictures == 0 {
-                    alert.informativeText = String(localized: "The document has no pictures.")
-                } else if result.written == 0 {
-                    alert.informativeText = String(localized: "Picture files copied: \(pictures).")
-                } else {
-                    alert.informativeText = String(localized: "Picture files: \(pictures). \(result.written) of them came from the copies kept in the document, because their original files aren't on this Mac.")
-                }
-                Alerts.run(alert, for: self.windowForSheet) { _ in }
-            }
-            return result
+            for p in plan.files { try p.data.write(to: folder.appendingPathComponent(p.name)) }
+            try Data(plan.copy.bytes()).write(to: document)
         } catch {
             Alerts.present(error, for: windowForSheet)
             return nil
         }
-    }
-
-    /// The file to put in the folder for one picture: its original when the link names a file on this Mac,
-    /// otherwise the picture kept in the document under the link's file name, with the extension of what it holds.
-    static func pictureFile(for link: PictureLink, in f: InpFile) -> (name: String, data: Data, copied: Bool)? {
-        let original = link.path.map { $0.split(whereSeparator: { $0 == "\\" || $0 == "/" }).last.map(String.init) ?? "" }
-            .flatMap { $0.isEmpty ? nil : $0 }
-        if let path = link.path, path.hasPrefix("/"), let data = FileManager.default.contents(atPath: path) {
-            return ((path as NSString).lastPathComponent, data, true)
-        }
-        guard let bytes = f.pictureData(named: link.name), !bytes.isEmpty else { return nil }
-        var data = bytes, ext: String?
-        if bytes.starts(with: [0xFF, 0xD8]) { ext = "jpg" }
-        else if bytes.starts(with: [0x01, 0x00, 0x09, 0x00]) || bytes.starts(with: [0xD7, 0xCD, 0xC6, 0x9A]) { ext = "wmf" }
-        else if let bmp = DIB.bmpFile(bytes) { data = bmp; ext = "bmp" }
-        else if bytes.starts(with: [0x89, 0x50, 0x4E, 0x47]) { ext = "png" }
-        let stem = original.map { ($0 as NSString).deletingPathExtension }
-            ?? String(link.name.drop { $0 == "*" })
-        let name: String
-        if let ext {
-            let kept = original.map { ($0 as NSString).pathExtension.lowercased() }
-            name = kept == ext || (ext == "jpg" && kept == "jpeg") ? original! : stem + "." + ext
+        let result = CollectResult(copied: plan.copied, written: plan.written, folder: folder, document: document)
+        NSLog("collect: %@, %d pictures copied, %d written from the document; window keeps %@", folder.path,
+              result.copied, result.written, fileURL?.path ?? displayName)
+        let alert = NSAlert()
+        alert.messageText = String(localized: "A copy of the document and its pictures are in “\(folder.lastPathComponent)”.")
+        let pictures = result.copied + result.written
+        var info: String
+        if pictures == 0 {
+            info = String(localized: "The document has no pictures.")
+        } else if result.written == 0 {
+            info = String(localized: "Picture files copied: \(pictures).")
         } else {
-            name = original ?? stem
+            info = String(localized: "Picture files: \(pictures). \(result.written) of them came from the copies kept in the document, because their original files aren't on this Mac.")
         }
-        return (name, Data(data), false)
+        info += " " + String(localized: "This window still shows the original document.")
+        alert.informativeText = info
+        Alerts.run(alert, for: windowForSheet) { _ in }
+        return result
     }
 }

@@ -65,15 +65,20 @@ struct ObjectDrag {
     var crop = false
 }
 
-/// How far the arrow keys move objects (Application Preferences › Arrow Keys Movement), in points.
+/// How far the arrow keys move objects (Application Preferences › Arrow Keys Movement), in points: 0–72 pt, 1 mm
+/// and 0.1 mm when unset (InPage 4.1). The settings are kept under new keys; a value kept by an earlier version
+/// under the old key counts unless it is still that version's default (1 pt, 0.1 pt). Reading never writes.
 enum ArrowKeySteps {
+    static let key = "ArrowKeyMovement", smallKey = "ArrowKeyMovementSmall"
+    static let earlierKey = "ArrowKeyStep", earlierSmallKey = "ArrowKeySmallStep"
+    private static func value(_ k: String) -> Double? { UserDefaults.standard.object(forKey: k) == nil ? nil : UserDefaults.standard.double(forKey: k) }
     static var normal: Double {
-        let v = UserDefaults.standard.double(forKey: "ArrowKeyStep")
-        return v > 0 ? v : 1
+        get { ArrowKeyMovement.step(stored: value(key), earlier: value(earlierKey), small: false) }
+        set { UserDefaults.standard.set(ArrowKeyMovement.clamped(newValue), forKey: key) }
     }
     static var small: Double {
-        let v = UserDefaults.standard.double(forKey: "ArrowKeySmallStep")
-        return v > 0 ? v : 0.1
+        get { ArrowKeyMovement.step(stored: value(smallKey), earlier: value(earlierSmallKey), small: true) }
+        set { UserDefaults.standard.set(ArrowKeyMovement.clamped(newValue), forKey: smallKey) }
     }
 }
 
@@ -403,12 +408,12 @@ extension PagesView {
         selectedObjects = selectedObjects.filter { !templates.contains($0) } + copies
     }
 
-    /// Edit › Lock Objects / Unlock Objects: locks the picked objects, or unlocks them when all are locked. Copies
-    /// of master objects stay locked.
+    /// Edit › Lock Objects / Unlock Objects (InPage 4.1's Lock/Unlock): locks the picked objects when none is
+    /// locked, else unlocks them all (a mix included). Every picked object is set, copies of master objects too.
     @IBAction func toggleObjectLock(_ sender: Any?) {
-        let picked = selectedObjectRects().filter { !$0.object.isMasterCopy }
+        let picked = selectedObjectRects()
         guard tool == .arrow, !picked.isEmpty, let doc = document, doc.canEditText else { NSSound.beep(); return }
-        let lock = picked.contains { !$0.object.isLocked }
+        let lock = ObjectLocking.locks(picked.map(\.object.isLocked))
         doc.modifyObjects(picked.map(\.ref), [0x7E04: lock ? 1 : 0],
                           actionName: lock ? String(localized: "Lock Objects") : String(localized: "Unlock Objects"))
         needsDisplay = true
@@ -452,16 +457,10 @@ extension PagesView {
         needsDisplay = true
     }
 
-    /// View › Snap to Guides: kept for every document, on unless turned off.
-    static var snapsToGuides: Bool {
-        get { UserDefaults.standard.object(forKey: "SnapToGuides") as? Bool ?? true }
-        set { UserDefaults.standard.set(newValue, forKey: "SnapToGuides") }
-    }
-
     /// The move, changed so that the nearest edge of the moved objects within the snap distance (Document
     /// Preferences) lands on a margin, column or user guide of the page.
     func snapToGuides(_ boxes: [ObjectBounds], dx: Double, dy: Double) -> (dx: Double, dy: Double) {
-        guard Self.snapsToGuides, showGuides, let r = renderer, let first = selectedObjectRects().first, !boxes.isEmpty else { return (dx, dy) }
+        guard snapsToGuides, showGuides, let r = renderer, let first = selectedObjectRects().first, !boxes.isEmpty else { return (dx, dy) }
         let group = r.pages[first.page].group
         let m = r.setup.marginBox(group: group)
         let cols = max(1, r.setup.columns), gutter = r.setup.gutter
@@ -490,7 +489,8 @@ extension PagesView {
         return (snap(dx, xs, across: true), snap(dy, ys, across: false))
     }
 
-    @IBAction func toggleSnapToGuides(_ sender: Any?) { Self.snapsToGuides.toggle() }
+    /// View › Snap to Guides (F9): for this window only, on whenever a document opens; not saved (K-11).
+    @IBAction func toggleSnapToGuides(_ sender: Any?) { snapsToGuides.toggle() }
 
     /// A line with one end dragged (0 the start, 1 the end); Shift keeps it horizontal, vertical or at 45°.
     static func movedEnd(_ b: ObjectBounds, end: Int, dx: Double, dy: Double, straight: Bool) -> ObjectBounds {
@@ -570,6 +570,7 @@ extension PagesView {
             changes[s.ref] = b
         }
         guard !changes.isEmpty else { NSSound.beep(); return }
+        guard dx != 0 || dy != 0 else { return }       // Arrow Keys Movement set to 0
         confirmMasterChange(changes.keys, deleting: false) { [weak self] in
             self?.document?.setObjectBounds(changes, actionName: String(localized: "Move"))
         }
@@ -765,13 +766,25 @@ extension PagesView {
         }
         guard let h = hit else { linkSource = nil; needsDisplay = true; return }
         if let a = linkSource, a != h.ref {
-            if !doc.linkTextBoxes(from: a, to: h.ref) { NSSound.beep() }
+            switch doc.linkTextBoxes(from: a, to: h.ref) {
+            case .linked: break
+            case .chainHasText: emptyChainOnly()
+            case .refused: NSSound.beep()
+            }
             linkSource = nil
         } else {
             linkSource = doc.file?.main.storyIndex(of: h.ref) != nil ? h.ref : nil
             if linkSource == nil { NSSound.beep() }
         }
         needsDisplay = true
+    }
+
+    /// InPage's message when the box clicked second belongs to a chain holding text.
+    func emptyChainOnly() {
+        let a = NSAlert()
+        a.messageText = String(localized: "You can link only to an empty Text Chain.")
+        a.addButton(withTitle: String(localized: "OK"))
+        Alerts.run(a, for: window) { _ in }
     }
 
     /// With the linking tools, each chain on the pages in view shows an arrow from every box to the next, and the

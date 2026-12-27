@@ -139,8 +139,6 @@ public enum QuranSearch {
         return out
     }
 
-    public enum Step { case first, previous, next, last }
-
     public enum Result: Equatable {
         case found(Range<Int>, sura: Int, aya: Int)
         case suraMissing
@@ -158,19 +156,23 @@ public enum QuranSearch {
         return .ayaMissing
     }
 
-    /// The first, previous, next or last Aya from the one holding `at` in its Sura.
-    public static func step(_ step: Step, at: Int, in units: [UInt16], within: Range<Int>) -> Result {
-        let all = suras(in: units, within: within)
-        guard let s = all.last(where: { $0.heading.lowerBound <= at }) ?? all.first, !s.ayas.isEmpty else { return .suraMissing }
-        let n = s.ayas.count
-        let holding = s.ayas.firstIndex { $0.range.contains(at) }
-        let t: Int = switch step {
-        case .first: 0
-        case .last: n - 1
-        case .next: holding.map { min($0 + 1, n - 1) } ?? (s.ayas.firstIndex { $0.range.lowerBound >= at } ?? n - 1)
-        case .previous: holding.map { max($0 - 1, 0) } ?? (s.ayas.lastIndex { $0.range.upperBound <= at } ?? 0)
+    /// Quranic Search's four arrows (QPS 4.1): << and >> the previous and next Sura, < and > the previous and next
+    /// Aya of the Sura chosen. Each moves the choice in the lists, then searches at once.
+    public enum Arrow: String, CaseIterable { case previousSura, previousAya, nextAya, nextSura }
+
+    /// The Aya kept when the Sura changes: the same number when the new Sura has it, else the first.
+    public static func aya(_ aya: Int, keptIn sura: Int) -> Int {
+        (1...ayaCounts[max(1, min(114, sura)) - 1]).contains(aya) ? aya : 1
+    }
+
+    /// The Sura and Aya an arrow chooses from these, or nil at the first or last entry (the arrow stops there).
+    public static func arrow(_ a: Arrow, sura: Int, aya: Int) -> (sura: Int, aya: Int)? {
+        guard (1...114).contains(sura) else { return nil }
+        switch a {
+        case .previousSura: return sura > 1 ? (sura - 1, Self.aya(aya, keptIn: sura - 1)) : nil
+        case .nextSura: return sura < 114 ? (sura + 1, Self.aya(aya, keptIn: sura + 1)) : nil
+        case .previousAya: return aya > 1 ? (sura, aya - 1) : nil
+        case .nextAya: return aya < ayaCounts[sura - 1] ? (sura, aya + 1) : nil
         }
-        let a = s.ayas[t]
-        return .found(a.range, sura: s.number, aya: a.number)
     }
 }

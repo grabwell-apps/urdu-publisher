@@ -12,7 +12,7 @@ public struct CharChange: Equatable {
     public var hatch: Int?
     /// Kashida (0x021C): 0 None, 1 Auto, 2 Always.
     public var kashida: Int?
-    public var emphasis: Int?              // 0x7F04 value; 0 none, 1 single underline (hypothesis for the rest)
+    public var emphasis: Int?              // 0x7F04 value (PageRenderer.Emphasis)
     public var colourIndex: Int?
     public var urduFont: String?
     public var latinFont: String?
@@ -22,8 +22,10 @@ public struct CharChange: Equatable {
     /// A character style sheet to name (record 0x0004; 0 = "None"). The run's own character values stay, as in
     /// InPage.
     public var charStyle: Int?
-    /// Language (SubLanguage, 0x7F0E): 0 Urdu, 1 Arabic, 2 Persian.
+    /// SubLanguage (0x7F0E): 0 Urdu, 1 Arabic, 2 Persian (written by Format › Number Shapes).
     public var subLanguage: Int?
+    /// Language (0x7F08): 0 Urdu, 1 English (InPage 4.1's Language list, C-10).
+    public var language: Int?
 
     public init() {}
 
@@ -39,6 +41,7 @@ public struct CharChange: Equatable {
         baselineShift = o.baselineShift ?? baselineShift
         charStyle = o.charStyle ?? charStyle
         subLanguage = o.subLanguage ?? subLanguage
+        language = o.language ?? language
     }
 
     /// A format with this change on top (fonts, which are list indexes, are left as they are).
@@ -56,6 +59,7 @@ public struct CharChange: Equatable {
         if let widthPercent { c.widthPermille = widthPercent * 10 }
         if let baselineShift { c.baselineShift = baselineShift }
         if let subLanguage { c.subLanguage = subLanguage }
+        if let language { c.language = language }
         return c
     }
 
@@ -83,6 +87,7 @@ public struct CharChange: Equatable {
         if let hatch { out.append(Record(code: 0x7F0D, u16: UInt16(clamping: hatch))) }
         if let kashida { out.append(Record(code: 0x021C, u16: UInt16(clamping: kashida))) }
         if let subLanguage { out.append(Record(code: 0x7F0E, u16: UInt16(clamping: subLanguage))) }
+        if let language { out.append(Record(code: 0x7F08, u16: UInt16(clamping: language))) }
         if let latinFont { out.append(Record(code: 0x0201, u16: UInt16(clamping: main.fontIndex(named: latinFont)))) }
         if let urduFont { out.append(Record(code: 0x0202, u16: UInt16(clamping: main.fontIndex(named: urduFont)))) }
         return out
@@ -553,7 +558,7 @@ public enum Formatter {
             case .number:
                 f.type = neighbour(.number, level: level, at: i, in: all)?.type ?? defaults.number(level: level)
             case .multiLevel:
-                // Found in InPage's code: a level-1 bullet, Urdu-letter, Urdu-number or Abjad item gets 1, 2, 3.
+                // As InPage does it: a level-1 bullet, Urdu-letter, Urdu-number or Abjad item gets 1, 2, 3.
                 f.type = level == 1 && para.inList && [10, 4, 5, 6].contains(para.format.type) ? 2 : BulletFormat.multiLevelType
             }
             if para.inList { return (f, para.startIndent) }

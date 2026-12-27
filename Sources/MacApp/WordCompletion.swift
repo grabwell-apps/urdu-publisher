@@ -157,16 +157,3 @@ extension PagesView {
         if !WordCompletion.auto { CompletionPanel.shared.hide() }
     }
 }
-
-extension PagesView {
-    /// Edit › Word Count… (InPage: Utilities › Word Count): the story with the text cursor.
-    @IBAction func showWordCount(_ sender: Any?) {
-        guard let r = renderer, let story = r.storyRange(at: selection.lowerBound) ?? r.storyRanges.first else { NSSound.beep(); return }
-        let c = r.counts(story: story)
-        let a = NSAlert()
-        a.messageText = String(localized: "Word Count")
-        a.informativeText = String(localized: "Words: \(c.words)\nLines: \(c.lines)\nCharacters: \(c.characters)\nParagraphs: \(c.paragraphs)\n\nIn the story with the text cursor.")
-        a.addButton(withTitle: String(localized: "OK"))
-        Alerts.run(a, for: window) { _ in }
-    }
-}

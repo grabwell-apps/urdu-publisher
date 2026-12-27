@@ -75,9 +75,13 @@ import UniformTypeIdentifiers
     static let english = MacEnglishSpeller()
 
     static let urduList: UrduWordList? = {
-        let candidates = [Bundle.main.resourceURL?.appendingPathComponent("Dictionaries/urdu-words.txt"),
-                          URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-                              .deletingLastPathComponent().appendingPathComponent("Packaging/Dictionaries/urdu-words.txt")]
+        var candidates = [Bundle.main.resourceURL?.appendingPathComponent("Dictionaries/urdu-words.txt")]
+        #if DEBUG
+        // Development runs outside the app bundle read the list from the source folder. Release builds leave this
+        // out, so the build machine's paths never end up in the shipped app.
+        candidates.append(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+                              .deletingLastPathComponent().appendingPathComponent("Packaging/Dictionaries/urdu-words.txt"))
+        #endif
         for case let url? in candidates where FileManager.default.fileExists(atPath: url.path) {
             if let l = try? UrduWordList(contentsOf: url) { return l }
         }
@@ -138,7 +142,8 @@ final class MacEnglishSpeller: EnglishSpeller {
 /// The Spell Checker (InPage's dialog 5338): Word, Error, Change To, Suggestions, Suggest, Context, Change,
 /// Change All, Ignore, Ignore All, Add, Options…, Close. It checks the story holding the text cursor with the I-beam,
 /// or every story with the arrow (InPage's help). It stays open beside the document; after working in the document,
-/// Ignore becomes Resume, which goes on from the text cursor.
+/// it pauses as InPage 4.1's does: Word, Change To and Context are cleared, Change becomes Resume (which goes on from
+/// the text cursor), and the buttons that need a word are greyed (Composer's SpellPanelButtons).
 @MainActor final class SpellModel: ObservableObject {
     static let shared = SpellModel()
     @Published var word = ""
@@ -223,7 +228,7 @@ final class MacEnglishSpeller: EnglishSpeller {
     }
 
     func change() {
-        guard let v = target, let f = stillThere(v) else { resume(); return }
+        guard !needsResume, let v = target, let f = stillThere(v) else { resume(); return }
         let new = Array(changeTo.utf16)
         if changeTo != f.word {
             guard v.canReplace(f.range) else { NSSound.beep(); return }
@@ -235,7 +240,7 @@ final class MacEnglishSpeller: EnglishSpeller {
 
     /// Change All: every occurrence of the word in the stories checked, as one undo step.
     func changeAll() {
-        guard let v = target, let doc = v.document, let f = stillThere(v) else { resume(); return }
+        guard !needsResume, let v = target, let doc = v.document, let f = stillThere(v) else { resume(); return }
         let needle = Array(f.word.utf16), new = Array(changeTo.utf16)
         let matches = scopes(v).flatMap {
             TextSearch.all(needle, in: v.units, within: $0, options: .init(matchCase: true, wholeWord: true))
@@ -256,25 +261,26 @@ final class MacEnglishSpeller: EnglishSpeller {
     }
 
     func ignore() {
-        guard let f = current, !needsResume else { resume(); return }
+        guard let f = current, !needsResume else { return }
         next(from: f.range.upperBound)
     }
 
     func ignoreAll() {
-        guard let f = current else { return }
+        guard !needsResume, let f = current else { return }
         checker.ignore(f.word)
         NotificationCenter.default.post(name: Spelling.changed, object: nil)
         next(from: f.range.upperBound)
     }
 
     func add() {
-        guard let f = current else { return }
+        guard !needsResume, let f = current else { return }
         Spelling.add(f.word)
         next(from: f.range.upperBound)
     }
 
     /// Suggest: suggestions for the word in Change To.
     func suggest() {
+        guard !needsResume else { return }
         suggestions = checker.suggestions(for: changeTo)
         chosen = suggestions.first
         if suggestions.isEmpty { status = String(localized: "No suggestions.") }
@@ -287,16 +293,30 @@ final class MacEnglishSpeller: EnglishSpeller {
         next(from: v.selection.lowerBound)
     }
 
-    /// The panel came forward: if the selection moved away from the flagged word, offer Resume.
+    /// The panel came forward: if the selection moved away from the flagged word, pause until Resume (Word, Change
+    /// To and Context cleared; Change reads Resume). A paused panel stays paused until Resume.
     func panelBecameKey() {
-        guard let v = target else { return }
-        needsResume = current.map { v.selection != $0.range || stillThere(v) == nil } ?? false
+        guard let v = target, !needsResume, let f = current else { return }
+        guard v.selection != f.range || stillThere(v) == nil else { return }
+        needsResume = true
+        current = nil
+        word = ""; error = ""; changeTo = ""; suggestions = []; chosen = nil; context = ""; status = ""
+        NSLog("spell: paused; Change reads Resume")
+    }
+
+    /// Edit › Spelling while the panel is open brings it forward and goes on (4.1 presses Change/Resume): a paused
+    /// check goes on from the text cursor, a finished one starts again; a word still flagged stays as it is (our choice: pressing
+    /// Change for the user would change the word).
+    func spellingChosenAgain() {
+        if needsResume { resume() } else if current == nil { start() }
     }
 }
 
 struct SpellCheckerView: View {
     @ObservedObject var model = SpellModel.shared
     @State private var showOptions = false
+
+    private func on(_ b: SpellPanelButtons.Button) -> Bool { SpellPanelButtons.enabled(b, paused: model.needsResume) }
 
     var body: some View {
         HStack(alignment: .top, spacing: 16) {
@@ -330,14 +350,15 @@ struct SpellCheckerView: View {
                 Text(model.status.isEmpty ? " " : model.status).font(.callout).foregroundStyle(.secondary)
             }
             VStack(spacing: 8) {
-                Button("Change") { model.change() }.keyboardShortcut(.defaultAction)
-                Button("Change All") { model.changeAll() }
+                Button(SpellPanelButtons.changeIsResume(paused: model.needsResume) ? "Resume" : "Change") { model.change() }
+                    .keyboardShortcut(.defaultAction)
+                Button("Change All") { model.changeAll() }.disabled(!on(.changeAll))
                 Divider()
-                Button(model.needsResume ? "Resume" : "Ignore") { model.ignore() }
-                Button("Ignore All") { model.ignoreAll() }
-                Button("Add") { model.add() }
+                Button("Ignore") { model.ignore() }.disabled(!on(.ignore))
+                Button("Ignore All") { model.ignoreAll() }.disabled(!on(.ignoreAll))
+                Button("Add") { model.add() }.disabled(!on(.add))
                 Divider()
-                Button("Suggest") { model.suggest() }
+                Button("Suggest") { model.suggest() }.disabled(!on(.suggest))
                 Button("Options…") { showOptions = true }
                 Spacer()
                 Button("Close") { SpellPanel.shared.close() }
@@ -345,7 +366,6 @@ struct SpellCheckerView: View {
             .buttonStyle(.bordered)
             .controlSize(.regular)
             .frame(width: 110)
-            .disabled(false)
         }
         .padding(16)
         .frame(minWidth: 520, minHeight: 380)
@@ -365,6 +385,11 @@ struct SpellCheckerView: View {
     private(set) var panel: NSPanel?
 
     func show() {
+        if let panel, panel.isVisible {
+            panel.makeKeyAndOrderFront(nil)
+            SpellModel.shared.spellingChosenAgain()
+            return
+        }
         if panel == nil {
             let p = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 560, height: 420),
                             styleMask: [.titled, .closable, .utilityWindow, .resizable], backing: .buffered, defer: false)
@@ -373,7 +398,7 @@ struct SpellCheckerView: View {
             p.isReleasedWhenClosed = false
             p.hidesOnDeactivate = true
             p.delegate = self
-            p.setFrameAutosaveName("SpellChecker")
+            if !Alerts.headless { p.setFrameAutosaveName("SpellChecker") }   // a check saves no window place
             if p.frame.origin == .zero { p.center() }
             panel = p
         }

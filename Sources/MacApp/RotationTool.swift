@@ -50,6 +50,43 @@ extension PagesView {
 
     func rotationMouseUp(_ event: NSEvent) { finishRotation() }
 
+    /// Keys with the Rotation tool (InPage 4.1): Up and Down turn the picked objects about the centre of the box
+    /// around them, 1° a press (Option: 0.1°; InPage's Control), Up anticlockwise; Left, Right and Delete do
+    /// nothing. Escape drops a turn being dragged, else goes back to the arrow with the picks kept. Each press is one
+    /// undo step, as each arrow-key nudge is.
+    func rotationKeyDown(_ event: NSEvent) {
+        if event.keyCode == 53 {
+            if rotationDrag != nil { rotationDrag = nil; needsDisplay = true } else { tool = .arrow }
+            return
+        }
+        let key: RotationKeys.Key?
+        switch event.specialKey {
+        case .upArrow?: key = .up
+        case .downArrow?: key = .down
+        case .leftArrow?: key = .left
+        case .rightArrow?: key = .right
+        case .delete?, .deleteForward?, .backspace?: key = .delete
+        default: key = event.charactersIgnoringModifiers == "\u{7F}" ? .delete : nil
+        }
+        guard let key else { NSSound.beep(); return }
+        guard let deg = RotationKeys.degrees(for: key, fine: event.modifierFlags.contains(.option)) else { return }
+        turnPickedObjects(by: deg)
+    }
+
+    /// Turns the picked objects by `degrees` about the centre of the box around those on each page (one undo step).
+    func turnPickedObjects(by degrees: Double) {
+        guard rotationDrag == nil else { return }
+        let picks = turnableObjects
+        guard !picks.isEmpty, let doc = document, doc.canEditText else { NSSound.beep(); return }
+        var turns: [(refs: [ObjectRef], pivot: CGPoint)] = []
+        for page in Set(picks.map(\.page)).sorted() {
+            let here = picks.filter { $0.page == page }
+            if let c = RotationKeys.pivot(of: here.map(\.rect)) { turns.append((here.map(\.ref), c)) }
+        }
+        doc.rotateObjects(turns, by: degrees)
+        needsDisplay = true
+    }
+
     /// Writes the turn dragged so far (one undo step).
     func finishRotation() {
         guard let d = rotationDrag else { return }

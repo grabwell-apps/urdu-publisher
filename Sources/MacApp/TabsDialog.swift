@@ -5,8 +5,6 @@ import SwiftUI
 /// Remove All, and the default interval. Applies to every paragraph the selection touches.
 struct TabsDialog: View {
     static let alignments = ["Left", "Right", "Centre", "Decimal", "Comma"]
-    /// Leader choices: none, dots, dashes, underline (InPage's list).
-    static let leaders: [(String, UInt16)] = [("None", 0), ("Dotted", 0x2E), ("Dashed", 0x2D), ("Underline", 0x5F)]
 
     let startTabs: [TabStop]
     let startDefault: Double
@@ -18,7 +16,7 @@ struct TabsDialog: View {
     @State private var selected: Int?
     @State private var position: Double = 0
     @State private var alignment = 0
-    @State private var leader: UInt16 = 0
+    @State private var leader = ""
 
     init(tabs: [TabStop], defaultTab: Double, rightToLeft: Bool,
          done: @escaping (_ tabs: [TabStop]?, _ defaultTab: Double?) -> Void) {
@@ -44,6 +42,7 @@ struct TabsDialog: View {
                                 Spacer()
                                 Text(LocalizedStringKey(Self.alignments[min(4, max(0, tabs[i].alignment))]))
                                     .foregroundStyle(.secondary)
+                                if !tabs[i].leader.isEmpty { Text(tabs[i].leader).foregroundStyle(.secondary) }
                             }
                             .tag(i)
                         }
@@ -69,12 +68,7 @@ struct TabsDialog: View {
                     Picker("Alignment", selection: $alignment) {
                         ForEach(Self.alignments.indices, id: \.self) { i in Text(LocalizedStringKey(Self.alignments[i])).tag(i) }
                     }
-                    Picker("Leader", selection: $leader) {
-                        ForEach(Self.leaders, id: \.1) { l in Text(LocalizedStringKey(l.0)).tag(l.1) }
-                        if !Self.leaders.contains(where: { $0.1 == leader }) {
-                            Text(String(UnicodeScalar(leader).map(Character.init) ?? "?")).tag(leader)
-                        }
-                    }
+                    LabeledContent("Leader") { LeaderField(leader: $leader) { leader = $0 } }
                     HStack {
                         Button("Add") {
                             tabs = sorted(tabs.filter { abs($0.position - position) > 0.005 }
@@ -121,5 +115,27 @@ struct TabsDialog: View {
             }
         }
         .padding(20)
+    }
+}
+
+/// A tab leader: free text (InPage 4.1 keeps its first four characters), with a menu of InPage's list (none, dots,
+/// dashes, underline). `commit` gets the kept text on Return or a menu pick.
+struct LeaderField: View {
+    @Binding var leader: String
+    let commit: (String) -> Void
+
+    var body: some View {
+        HStack(spacing: 2) {
+            TextField("", text: Binding(get: { leader }, set: { leader = TabLeader.kept($0) }))
+                .labelsHidden().frame(width: 48)
+                .onSubmit { commit(TabLeader.kept(leader)) }
+            Menu {
+                ForEach(TabLeader.offered, id: \.text) { l in
+                    Button(LocalizedStringKey(l.name)) { leader = l.text; commit(l.text) }
+                }
+            } label: { Image(systemName: "chevron.up.chevron.down") }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        }
+        .fixedSize()
     }
 }

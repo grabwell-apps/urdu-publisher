@@ -9,7 +9,8 @@ import SwiftUI
 final class TabModeModel: ObservableObject {
     /// The type the next click sets (0 left, 1 right, 2 centre, 3 decimal, 4 comma), or the selected stop's.
     @Published var alignment = 0
-    @Published var leader: UInt16 = 0
+    /// The leader: free text, of which four characters are kept (InPage 4.1).
+    @Published var leader = ""
     @Published var tabs: [TabStop] = []
     @Published var selected: Int?
     /// The selected stop's position, or the position the next stop typed in the ribbon gets.
@@ -59,9 +60,9 @@ final class TabModeModel: ObservableObject {
         if let s = selected, tabs.indices.contains(s) { tabs[s].alignment = a; view?.commitTabs() }
     }
 
-    func setLeader(_ l: UInt16) {
-        leader = l
-        if let s = selected, tabs.indices.contains(s) { tabs[s].leader = l; view?.commitTabs() }
+    func setLeader(_ l: String) {
+        leader = TabLeader.kept(l)
+        if let s = selected, tabs.indices.contains(s), tabs[s].leader != leader { tabs[s].leader = leader; view?.commitTabs() }
     }
 
     /// The position field: moves the selected stop, or adds a stop there when none is selected.
@@ -99,7 +100,6 @@ struct TabsRibbon: View {
     @ObservedObject var model: TabModeModel
     @FocusState private var positionFocused: Bool
     static let types = ["Left", "Right", "Centre", "Decimal", "Comma"]
-    static let leaders: [(String, UInt16)] = TabsDialog.leaders
 
     var body: some View {
         // Two rows; a narrow window scrolls them sideways so nothing is out of reach.
@@ -117,13 +117,10 @@ struct TabsRibbon: View {
                         .help("The selected stop's position from the column's start edge; with no stop selected, Return adds one")
                     HStack(spacing: 4) {
                         Text("Leader").foregroundStyle(.secondary)
-                        Picker("Leader", selection: Binding(get: { model.leader }, set: { model.setLeader($0) })) {
-                            ForEach(Self.leaders, id: \.1) { l in Text(LocalizedStringKey(l.0)).tag(l.1) }
-                        }
-                        .labelsHidden()
-                        .fixedSize()
+                        LeaderField(leader: Binding(get: { model.leader }, set: { model.leader = $0 })) { model.setLeader($0) }
                     }
                     .fixedSize()
+                    .help("Up to four characters repeated across the tab's room; the menu offers dots, dashes and underline")
                     Button("Remove") { model.removeSelected() }
                         .disabled(model.selected == nil)
                     Button("Clear All Tab Stops") { model.clearAll() }

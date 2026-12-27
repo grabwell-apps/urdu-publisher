@@ -18,7 +18,7 @@ import SwiftUI
         w.title = AppInfo.name
         w.styleMask = [.titled, .closable, .miniaturizable]
         w.isReleasedWhenClosed = false
-        w.setFrameAutosaveName("StartWindow")
+        if !Alerts.headless { w.setFrameAutosaveName("StartWindow") }   // a check saves no window place
         if !w.setFrameUsingName("StartWindow") { w.center() }
         window = w
         w.makeKeyAndOrderFront(nil)

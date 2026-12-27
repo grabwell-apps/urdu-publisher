@@ -1,4 +1,5 @@
 import AppKit
+import Composer
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -9,28 +10,30 @@ import UniformTypeIdentifiers
 
     // MARK: Saving
 
-    /// Previous versions kept on each save, as .B01, .B02… (0 = none).
+    /// Previous versions kept on each save, as .B01, .B02… (0–20, 1 when unset; InPage's Maintain N versions).
     static var backupVersions: Int {
-        get { max(0, min(99, d.integer(forKey: "BackupVersions"))) }
-        set { d.set(max(0, min(99, newValue)), forKey: "BackupVersions") }
+        get { SavingRules.backups(stored: d.object(forKey: "BackupVersions") == nil ? nil : d.integer(forKey: "BackupVersions")) }
+        set { d.set(SavingRules.backups(stored: newValue), forKey: "BackupVersions") }
     }
     static var autoSave: Bool {
         get { d.bool(forKey: "AutoSave") }
         set { d.set(newValue, forKey: "AutoSave"); AutoSaver.shared.restart() }
     }
-    /// Minutes between automatic saves (1–120; 10 when unset).
+    /// Minutes between automatic saves (1–60; 10 when unset).
     static var autoSaveMinutes: Int {
-        get { let m = d.integer(forKey: "AutoSaveMinutes"); return m == 0 ? 10 : max(1, min(120, m)) }
-        set { d.set(max(1, min(120, newValue)), forKey: "AutoSaveMinutes"); AutoSaver.shared.restart() }
+        get { SavingRules.autoSaveMinutes(stored: d.integer(forKey: "AutoSaveMinutes")) }
+        set { d.set(SavingRules.autoSaveMinutes(stored: max(1, newValue)), forKey: "AutoSaveMinutes"); AutoSaver.shared.restart() }
     }
-    /// The folder automatic saves go to.
-    static var autoSaveFolder: URL {
+    /// Where previous versions go (InPage's AutoSave Path); nil: beside each document. The setting keeps its old
+    /// key, so a folder chosen for the automatic copies of earlier versions becomes the backup folder.
+    static var backupFolder: URL? {
         get {
-            if let p = d.string(forKey: "AutoSaveFolder"), !p.isEmpty { return URL(fileURLWithPath: p, isDirectory: true) }
-            let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            return support.appendingPathComponent(AppInfo.name).appendingPathComponent("AutoSave", isDirectory: true)
+            guard let p = d.string(forKey: "AutoSaveFolder"), !p.isEmpty else { return nil }
+            return URL(fileURLWithPath: p, isDirectory: true)
         }
-        set { d.set(newValue.path, forKey: "AutoSaveFolder") }
+        set {
+            if let newValue { d.set(newValue.path, forKey: "AutoSaveFolder") } else { d.removeObject(forKey: "AutoSaveFolder") }
+        }
     }
 
     // MARK: Dropping files
@@ -45,7 +48,7 @@ import UniformTypeIdentifiers
         for k in ["BackupVersions", "AutoSave", "AutoSaveMinutes", "AutoSaveFolder", "OCREngine", "OCRLanguage", "OCRDataFolder",
                   "DropTextFiles", "CommandLog", "CommandLogFile", "UrduKeyboard", "EnableSindhi",
                   "StoryFontSize", "StoryPrintFontSize", "StoryPrintFooter", "PromptingSpeed",
-                  "ArrowKeyStep", "ArrowKeySmallStep", "SpellIgnoreUppercase", "SpellIgnoreNumbers", "SpellBritish",
+                  "ArrowKeyStep", "ArrowKeySmallStep", ArrowKeySteps.key, ArrowKeySteps.smallKey, "SpellIgnoreUppercase", "SpellIgnoreNumbers", "SpellBritish",
                   "SpellLanguages", "SpellAsYouType", "AutoSuggestion", "ExtraFontsFolder"] {
             d.removeObject(forKey: k)
         }
@@ -57,45 +60,24 @@ import UniformTypeIdentifiers
     }
 }
 
-/// Backup versions: before a save replaces a file, the previous file is copied to the first free name.B01
-/// … name.Bnn; when all are taken, the oldest of them is replaced (InPage's rule).
+/// Backup versions with the saved settings (the rules are in Composer's BackupFiles).
 @MainActor enum Backups {
-    static func backupURL(_ url: URL, _ k: Int) -> URL {
-        url.deletingPathExtension().appendingPathExtension(String(format: "B%02d", k))
-    }
-
-    /// The slot the next backup of `url` goes to, given how many are kept.
-    static func nextSlot(for url: URL, keeping n: Int) -> URL? {
-        guard n > 0 else { return nil }
-        let fm = FileManager.default
-        var oldest: (URL, Date)?
-        for k in 1...n {
-            let b = backupURL(url, k)
-            guard let attrs = try? fm.attributesOfItem(atPath: b.path) else { return b }
-            let date = attrs[.modificationDate] as? Date ?? .distantPast
-            if oldest == nil || date < oldest!.1 { oldest = (b, date) }
-        }
-        return oldest?.0
-    }
-
-    /// Copies the file about to be replaced; throws when the copy fails (the save itself still goes ahead).
-    static func keep(_ url: URL) throws {
-        let fm = FileManager.default
-        guard fm.fileExists(atPath: url.path), let slot = nextSlot(for: url, keeping: AppPreferences.backupVersions)
-        else { return }
-        if fm.fileExists(atPath: slot.path) { try fm.removeItem(at: slot) }
-        try fm.copyItem(at: url, to: slot)
-        // The copy keeps the original's date; the slot's date must say when it became a backup.
-        try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: slot.path)
+    /// Copies the file about to be replaced; throws BackupFiles.Failure when the copy can't be made, and then the
+    /// save must not go ahead.
+    @discardableResult
+    static func keep(_ url: URL) throws -> URL? {
+        try BackupFiles.keep(url, keeping: AppPreferences.backupVersions, folder: AppPreferences.backupFolder)
     }
 }
 
-/// Auto save: every N minutes, each document with unsaved changes is written as a copy into the auto-save
-/// folder (the documents themselves are untouched). Named after the document; untitled ones by their
-/// Untitled-N name.
+/// Auto save (InPage's): every N minutes, each open document with unsaved changes is saved in place, exactly as
+/// File › Save does (previous versions included). Documents never saved under a name, read-only files and files
+/// whose Save asks first are left alone, so a timer never brings up a panel. A run doesn't start while the last
+/// one is still saving, and a failed save shows nothing.
 @MainActor final class AutoSaver {
     static let shared = AutoSaver()
     private var timer: Timer?
+    private var gate = AutoSavePlan.Gate()
 
     func restart() {
         timer?.invalidate()
@@ -108,21 +90,55 @@ import UniformTypeIdentifiers
         }
     }
 
-    func saveAll() {
-        let folder = AppPreferences.autoSaveFolder
-        let docs = NSDocumentController.shared.documents.compactMap { $0 as? InpDocument }.filter(\.isDocumentEdited)
-        guard !docs.isEmpty else { return }
-        do {
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            for doc in docs {
-                let base = ((doc.displayName ?? "Untitled") as NSString).deletingPathExtension
-                let url = folder.appendingPathComponent(base).appendingPathExtension("inp")
-                try doc.data(ofType: UTType.inpage.identifier).write(to: url, options: .atomic)
-                NSLog("autosave: %@", url.path)
-            }
-        } catch {
-            NSLog("autosave failed: %@", error.localizedDescription)
+    /// One run; `done` (for self-tests) is called when every save it started has finished.
+    func saveAll(done: (() -> Void)? = nil) {
+        guard gate.begin() else { NSLog("autosave: the last run is still saving; skipped"); return }
+        var pending = 1
+        let finish = { [weak self] in
+            pending -= 1
+            if pending == 0 { self?.gate.end(); done?() }
         }
+        for doc in NSDocumentController.shared.documents.compactMap({ $0 as? InpDocument }) {
+            let state = AutoSavePlan.Document(edited: doc.isDocumentEdited, hasFile: doc.fileURL != nil,
+                                              readOnly: doc.isReadOnlyFile, asksFirst: doc.olderFormat == .keepName)
+            let name = doc.displayName ?? ""
+            switch AutoSavePlan.decide(state) {
+            case .save:
+                pending += 1
+                doc.saveInPlaceForAutoSave { error in
+                    if let error { NSLog("autosave: %@ not saved: %@", name, error.localizedDescription) }
+                    else { NSLog("autosave: %@ saved", name) }
+                    finish()
+                }
+            case .unchanged: break
+            case .untitled: NSLog("autosave: %@ left alone (never saved)", name)
+            case .readOnly: NSLog("autosave: %@ left alone (read-only)", name)
+            case .asksFirst: NSLog("autosave: %@ left alone (its first Save asks)", name)
+            }
+        }
+        finish()
+    }
+}
+
+/// A Story Editor size: typed (1–1,024 pt, InPage 4.1's limit; Return applies it) or picked from the list.
+struct StorySizeField: View {
+    let title: LocalizedStringKey
+    @Binding var size: Double
+    @State private var typed: Double = 0
+
+    var body: some View {
+        LabeledContent(title) {
+            HStack(spacing: 4) {
+                TextField("", value: $typed, format: .number.precision(.fractionLength(0...2)))
+                    .labelsHidden().frame(width: 60)
+                    .onSubmit { typed = SizeList.clamped(typed); size = typed }
+                SizeListMenu(size: size) { size = $0; typed = $0 }
+                Text("pt").foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: 240, alignment: .leading)
+        .onAppear { typed = size }
+        .onChange(of: size) { _, v in typed = v }
     }
 }
 
@@ -131,7 +147,7 @@ struct PreferencesView: View {
     @State private var backups = AppPreferences.backupVersions
     @State private var autoSave = AppPreferences.autoSave
     @State private var minutes = AppPreferences.autoSaveMinutes
-    @State private var folder = AppPreferences.autoSaveFolder
+    @State private var folder = AppPreferences.backupFolder
     @State private var dropText = AppPreferences.dropTextFiles
     @State private var storySize = StoryEditorSettings.fontSize
     @State private var storyPrintSize = StoryEditorSettings.printFontSize
@@ -157,22 +173,30 @@ struct PreferencesView: View {
                         HStack(spacing: 6) {
                             Text("Keep")
                             TextField("", value: $backups, format: .number).frame(width: 44).labelsHidden()
-                            Stepper("", value: $backups, in: 0...99).labelsHidden()
+                            Stepper("", value: $backups, in: SavingRules.backupRange).labelsHidden()
                             Text("previous versions of each document when saving (.B01, .B02 …)")
                         }
-                        Toggle("Save a copy of changed documents automatically", isOn: $autoSave)
+                        HStack(spacing: 6) {
+                            Text("in:")
+                            Text(folder?.path ?? String(localized: "the document’s own folder")).lineLimit(1)
+                                .truncationMode(.middle).foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            Button("Choose…") { chooseFolder() }
+                            Button("Beside the Document") { AppPreferences.backupFolder = nil; folder = nil }
+                                .disabled(folder == nil)
+                        }
+                        .padding(.leading, 20)
+                        .disabled(backups == 0)
+                        Toggle("Save changed documents automatically", isOn: $autoSave)
                         HStack(spacing: 6) {
                             Text("Every")
                             TextField("", value: $minutes, format: .number).frame(width: 44).labelsHidden()
-                            Stepper("", value: $minutes, in: 1...120).labelsHidden()
-                            Text("minutes, into:")
-                            Text(folder.path).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            Button("Choose…") { chooseFolder() }
+                            Stepper("", value: $minutes, in: SavingRules.autoSaveMinutesRange).labelsHidden()
+                            Text("minutes")
                         }
                         .padding(.leading, 20)
                         .disabled(!autoSave)
-                        Text("Automatic saves are copies named after each document; your documents are only saved when you choose Save.")
+                        Text("Automatic saving saves each changed document in its own file, as File › Save does, keeping its previous versions. Documents not yet saved under a name are left alone until you save them.")
                             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                     .padding(8)
@@ -218,19 +242,13 @@ struct PreferencesView: View {
                 }
                 GroupBox("Story Editor") {
                     VStack(alignment: .leading, spacing: 6) {
-                        Picker("Font size:", selection: $storySize) {
-                            ForEach(StoryEditorSettings.sizes, id: \.self) { Text("\($0.formatted()) pt").tag($0) }
-                        }
-                        .frame(maxWidth: 240)
-                        .onChange(of: storySize) { _, v in
-                            UserDefaults.standard.set(v, forKey: "StoryFontSize")
-                            StoryMode.settingsChanged()
-                        }
-                        Picker("Print font size:", selection: $storyPrintSize) {
-                            ForEach(StoryEditorSettings.sizes, id: \.self) { Text("\($0.formatted()) pt").tag($0) }
-                        }
-                        .frame(maxWidth: 240)
-                        .onChange(of: storyPrintSize) { _, v in UserDefaults.standard.set(v, forKey: "StoryPrintFontSize") }
+                        StorySizeField(title: "Font size:", size: $storySize)
+                            .onChange(of: storySize) { _, v in
+                                UserDefaults.standard.set(v, forKey: "StoryFontSize")
+                                StoryMode.settingsChanged()
+                            }
+                        StorySizeField(title: "Print font size:", size: $storyPrintSize)
+                            .onChange(of: storyPrintSize) { _, v in UserDefaults.standard.set(v, forKey: "StoryPrintFontSize") }
                         Picker("Prompting speed:", selection: $promptSpeed) {
                             ForEach(0..<3) { Text(StoryEditorSettings.speedNames[$0]).tag($0) }
                         }
@@ -248,10 +266,10 @@ struct PreferencesView: View {
                 GroupBox("Arrow Keys Movement") {
                     VStack(alignment: .leading, spacing: 6) {
                         MeasureField(title: "Arrow keys move objects by", points: $arrowStep)
-                            .onChange(of: arrowStep) { _, v in if v > 0 { UserDefaults.standard.set(v, forKey: "ArrowKeyStep") } }
+                            .onChange(of: arrowStep) { _, v in if abs(v - ArrowKeySteps.normal) > 1e-9 { ArrowKeySteps.normal = v; arrowStep = ArrowKeySteps.normal } }
                         MeasureField(title: "With Option held", points: $arrowSmall)
-                            .onChange(of: arrowSmall) { _, v in if v > 0 { UserDefaults.standard.set(v, forKey: "ArrowKeySmallStep") } }
-                        Text("With the Arrow tool (Tools › Arrow), the arrow keys move the picked objects.")
+                            .onChange(of: arrowSmall) { _, v in if abs(v - ArrowKeySteps.small) > 1e-9 { ArrowKeySteps.small = v; arrowSmall = ArrowKeySteps.small } }
+                        Text("With the Arrow tool (Tools › Arrow), the arrow keys move the picked objects: 0 to 72 pt, 1 mm and 0.1 mm at first.")
                             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                     .frame(maxWidth: 420, alignment: .leading)
@@ -315,7 +333,7 @@ struct PreferencesView: View {
                     Button("Restore Defaults") {
                         AppPreferences.restoreDefaults()
                         backups = AppPreferences.backupVersions; autoSave = AppPreferences.autoSave
-                        minutes = AppPreferences.autoSaveMinutes; folder = AppPreferences.autoSaveFolder
+                        minutes = AppPreferences.autoSaveMinutes; folder = AppPreferences.backupFolder
                         ocrEngine = TextRecognition.engine; ocrLanguage = TextRecognition.language; ocrFolder = TextRecognition.dataFolder
                         dropText = AppPreferences.dropTextFiles
                         logOn = CommandLog.isOn; logFile = CommandLog.file
@@ -362,8 +380,9 @@ struct PreferencesView: View {
         p.canChooseFiles = false
         p.canCreateDirectories = true
         p.directoryURL = folder
+        p.message = String(localized: "Choose the folder that keeps the previous versions of your documents.")
         guard p.runModal() == .OK, let url = p.url else { return }
-        AppPreferences.autoSaveFolder = url
+        AppPreferences.backupFolder = url
         folder = url
     }
 }

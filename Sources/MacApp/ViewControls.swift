@@ -49,12 +49,6 @@ import SwiftUI
         set { store(newValue, "ShowToolStrip") }
     }
 
-    /// Edit › Lock Guides: user guides can't be moved with the mouse.
-    static var lockGuides: Bool {
-        get { value("LockGuides") as? Bool ?? false }
-        set { store(newValue, "LockGuides") }
-    }
-
     enum GuideKind: String, CaseIterable { case margin = "Margin", column = "Column", user = "User" }
     static let defaultColours: [GuideKind: NSColor] = [
         .margin: NSColor(srgbRed: 0.85, green: 0.55, blue: 0.85, alpha: 1),
@@ -73,7 +67,7 @@ import SwiftUI
     }
 
     static func restoreDefaults() {
-        for k in ["RightButton", "RightButtonZoom", "GreekTextBelow", "GreekPictures", "LockGuides", "ApplicationRightToLeft", "ShowToolStrip"] + GuideKind.allCases.map({ "GuideColour\($0.rawValue)" }) {
+        for k in ["RightButton", "RightButtonZoom", "GreekTextBelow", "GreekPictures", "ApplicationRightToLeft", "ShowToolStrip"] + GuideKind.allCases.map({ "GuideColour\($0.rawValue)" }) {
             d.removeObject(forKey: k)
         }
         overrides = [:]

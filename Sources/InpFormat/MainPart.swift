@@ -289,6 +289,11 @@ public struct MainPart: Equatable {
     public var colourEscape: Bool
     public var colours: [[UInt8]]?
     public var block2b: [UInt8]
+    /// Full-edition files (odd format versions from 13): three 2-byte values before the section table. Seen in two
+    /// files: 0, then the number of object groups twice; their meaning isn't known, so they are kept as read.
+    public var sectionValues: [UInt8]?
+    /// Full-edition files (odd format versions from 11): the section table, 100 entries of 18 bytes.
+    public var sectionTable: [UInt8]?
     public var groups: [ObjectGroup]
     public var extraFlag: UInt32
     public var extraObject: DocObject?
@@ -302,7 +307,22 @@ public struct MainPart: Equatable {
     public static func == (a: MainPart, b: MainPart) -> Bool {
         a.head == b.head && a.document == b.document && a.groups == b.groups && a.text == b.text
             && a.settings == b.settings && a.colours == b.colours && a.pictures == b.pictures
+            && a.sectionValues == b.sectionValues && a.sectionTable == b.sectionTable
     }
+
+    /// Whether this format version carries the section table (and, from 13, the three values before it): the full
+    /// edition writes odd versions; Lite (20) and InPage 3 (3) don't.
+    static func hasSectionTable(_ v: UInt8) -> Bool { v & 1 == 1 && v >= 11 }
+    static func hasSectionValues(_ v: UInt8) -> Bool { v & 1 == 1 && v >= 13 }
+
+    /// One section (section 1 from page 1, style 0) and 99 empty entries, for a file that needs a table and has none.
+    static let defaultSectionTable: [UInt8] = {
+        func entry(_ n: UInt16, _ start: UInt16, _ style: UInt16) -> [UInt8] {
+            [n, start, style].flatMap { [UInt8($0 & 0xFF), UInt8($0 >> 8)] } + [UInt8](repeating: 0xFF, count: 8)
+                + [0, 0, 0, 0]
+        }
+        return entry(1, 1, 0) + (1..<100).flatMap { _ in entry(0, 0, 0xFFFF) }
+    }()
 
     /// Format version (header byte 2): 3 for InPage 3, 20 for Lite, 2 for the InPage 1 sample.
     public var version: UInt8 {
@@ -317,7 +337,8 @@ public struct MainPart: Equatable {
          document: DocObject, block2: [UInt8], block200: [UInt8], block8: [UInt8], oldColourTable: [UInt8]?,
          settings: [UInt8], colourEscape: Bool, colours: [[UInt8]]?, block2b: [UInt8], groups: [ObjectGroup],
          extraFlag: UInt32, extraObject: DocObject?, references: [[UInt8]], arabicMarker: [UInt8], text: TextSection,
-         pictures: PictureSection) {
+         pictures: PictureSection, sectionValues: [UInt8]? = nil, sectionTable: [UInt8]? = nil) {
+        self.sectionValues = sectionValues; self.sectionTable = sectionTable
         self.head = head; self.headerSize = headerSize; self.headerExtra = headerExtra; self.directory = directory
         self.document = document; self.block2 = block2; self.block200 = block200; self.block8 = block8
         self.oldColourTable = oldColourTable; self.settings = settings; self.colourEscape = colourEscape
@@ -366,6 +387,8 @@ public struct MainPart: Equatable {
             colours = c
         }
         block2b = try r.raw(2)
+        sectionValues = MainPart.hasSectionValues(ver) ? try r.raw(6) : nil
+        sectionTable = MainPart.hasSectionTable(ver) ? try r.raw(100 * 18) : nil
         groups = []
         for _ in 0..<nGroups {
             let n = Int(try r.u16()), gid = try r.raw(4)
@@ -417,6 +440,8 @@ public struct MainPart: Equatable {
             for c in colours { w.raw(c) }
         }
         w.raw(block2b)
+        if MainPart.hasSectionValues(version) { w.raw(sectionValues ?? [0, 0, 0, 0, 0, 0]) }
+        if MainPart.hasSectionTable(version) { w.raw(sectionTable ?? MainPart.defaultSectionTable) }
         for g in groups {
             w.u16(UInt16(g.objects.count)); w.raw(g.id)
             for o in g.objects { o.write(&w) }

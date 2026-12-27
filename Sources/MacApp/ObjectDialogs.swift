@@ -463,30 +463,13 @@ extension PagesView {
     }
 }
 
-/// Edit › Duplicate…: rows and columns of copies and the gaps between them.
-struct DuplicateSettings: Equatable {
-    var rows = 1, columns = 2
-    var rowGap = 12.0, columnGap = 12.0
-    /// The last values used, for the next time in this session.
-    static var last = DuplicateSettings()
-
-    /// Where each copy goes, relative to the original: a grid of rows × columns with the original in the first
-    /// cell; columns run to the left in right-to-left documents.
-    func offsets(width: Double, height: Double, rightToLeft: Bool) -> [CGSize] {
-        var out: [CGSize] = []
-        for r in 0..<rows {
-            for c in 0..<columns where r > 0 || c > 0 {
-                let x = Double(c) * (width + columnGap) * (rightToLeft ? -1 : 1)
-                out.append(CGSize(width: x, height: Double(r) * (height + rowGap)))
-            }
-        }
-        return out
-    }
-}
+/// Edit › Duplicate…: rows and columns of copies and the gaps between them (the rules are Composer's DuplicateGrid).
+typealias DuplicateSettings = DuplicateGrid
 
 struct DuplicateDialog: View {
     let done: (DuplicateSettings?) -> Void
-    @State private var s = DuplicateSettings.last
+    /// Opens with 2 rows, 1 column and no spacing each time, as InPage 4.1's does.
+    @State private var s = DuplicateGrid.opening
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -506,13 +489,7 @@ struct DuplicateDialog: View {
             HStack {
                 Spacer()
                 Button("Cancel") { done(nil) }.keyboardShortcut(.cancelAction)
-                Button("OK") {
-                    var v = s
-                    v.rows = min(100, max(1, v.rows)); v.columns = min(100, max(1, v.columns))
-                    v.rowGap = min(1620, max(-1620, v.rowGap)); v.columnGap = min(1620, max(-1620, v.columnGap))
-                    DuplicateSettings.last = v
-                    done(v)
-                }
+                Button("OK") { done(s.clamped) }
                 .keyboardShortcut(.defaultAction)
             }
         }
@@ -523,7 +500,7 @@ struct DuplicateDialog: View {
         LabeledContent(title) {
             HStack(spacing: 4) {
                 TextField("", value: v, format: .number).labelsHidden().frame(width: 50).multilineTextAlignment(.trailing)
-                Stepper("", value: v, in: 1...100).labelsHidden()
+                Stepper("", value: v, in: DuplicateGrid.countRange).labelsHidden()
             }
         }
     }
@@ -543,10 +520,31 @@ extension PagesView {
     }
 
     func duplicate(_ refs: [ObjectRef], rects: [CGRect], settings: DuplicateSettings) {
-        guard let doc = document, let r = renderer, let first = rects.first else { return }
+        guard let doc = document, let main = doc.file?.main, let r = renderer, let first = rects.first else { return }
+        let settings = settings.clamped
         let box = rects.dropFirst().reduce(first) { $0.union($1) }
         let offsets = settings.offsets(width: box.width, height: box.height, rightToLeft: r.setup.rightToLeft)
         guard !offsets.isEmpty else { return }
+        // Every page must still be able to hold its objects; a master object's copies go on the pages made from
+        // that master as well. When they don't fit, InPage's message, and no copies are made.
+        var perSet = [Int: Int]()
+        for ref in refs {
+            perSet[ref.group, default: 0] += 1
+            if ref.group >= 1, ref.group < main.firstPageGroup {
+                for g in main.firstPageGroup..<main.groups.count where main.masterGroup(ofPage: g) == ref.group {
+                    perSet[g, default: 0] += 1
+                }
+            }
+        }
+        let pages = perSet.map { (existing: main.groups[$0.key].objects.count, perSet: $0.value) }
+        guard settings.fits(pages: pages) else {
+            let a = NSAlert()
+            a.messageText = String(localized: "Not enough Memory to complete the current operation.")
+            a.informativeText = String(localized: "A page can hold at most 65,535 objects; no copies were made.")
+            a.addButton(withTitle: String(localized: "OK"))
+            Alerts.run(a, for: window) { _ in }
+            return
+        }
         let copies = doc.duplicateObjects(refs, offsets: offsets, actionName: String(localized: "Duplicate"))
         selectedObjects = refs + copies
         needsDisplay = true

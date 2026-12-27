@@ -62,23 +62,27 @@ public enum IndexEntries {
     // MARK: marking
 
     /// Insert › Index Entry › Mark: the field goes just after the selection (our choice; InPage's place isn't
-    /// known). Returns the field's range.
+    /// known). Where the identical field already follows, none is added (InPage 4.1 never doubles a marker).
+    /// Returns the field's range (the one already there, if so).
     @discardableResult
     public static func mark(main entry: String, sub: String, after pos: Int, in main: inout MainPart,
                             calibration: Calibration) throws -> Range<Int> {
         let t = text(main: entry, sub: sub)
+        let units = main.textUnits
         // Never inside another field.
-        let pos = marker(around: pos, in: main.textUnits)?.range.upperBound ?? pos
+        let pos = marker(around: pos, in: units)?.range.upperBound ?? pos
+        if pos + t.count <= units.count, Array(units[pos..<(pos + t.count)]) == t { return pos..<(pos + t.count) }
         try StoryComposer().edit(&main, replacing: pos..<pos, with: t, calibration: calibration)
         return pos..<(pos + t.count)
     }
 
     /// Mark All: a field after every place the main entry's text occurs (whole text, as typed), except where the
-    /// same field already follows. Returns how many were added.
+    /// same field already follows. `find` is the text looked for when it differs from the entry (Auto Index's
+    /// "text<Tab>entry" lines). Returns how many were added.
     @discardableResult
-    public static func markAll(main entry: String, sub: String, in main: inout MainPart,
+    public static func markAll(main entry: String, sub: String, find: String? = nil, in main: inout MainPart,
                                calibration: Calibration) throws -> Int {
-        let needle = Array(entry.utf16)
+        let needle = Array((find ?? entry).utf16)
         guard !needle.isEmpty else { return 0 }
         let t = text(main: entry, sub: sub)
         let units = main.textUnits
@@ -99,15 +103,40 @@ public enum IndexEntries {
         return places.count
     }
 
-    /// Auto Index: the terms of a text file, one per line ("main" or "main:sub"), each marked everywhere it occurs.
-    /// Returns how many fields were added.
+    /// One line of an Auto Index file: the text to find, and the entry marked after it.
+    public struct AutoIndexLine: Equatable {
+        public var find: String
+        public var main: String
+        public var sub: String
+    }
+
+    /// The lines of an Auto Index file. InPage 4.1's forms: "text to find", or "text to find<Tab>index entry" (the
+    /// text marked can differ from the entry; an entry "main:sub" has a sub entry). Ours also takes "main:sub"
+    /// without a Tab, which finds "main" and marks it with that sub entry. Blank lines are skipped.
+    public static func autoIndexLines(_ terms: String) -> [AutoIndexLine] {
+        terms.components(separatedBy: .newlines).compactMap { line in
+            let tab = line.split(separator: "\t", maxSplits: 1, omittingEmptySubsequences: false)
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+            if tab.count == 2, !tab[0].isEmpty {
+                let entry = tab[1].isEmpty ? tab[0] : tab[1]
+                let parts = entry.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+                guard let m = parts.first, !m.isEmpty else { return nil }
+                return AutoIndexLine(find: tab[0], main: m, sub: parts.count > 1 ? parts[1] : "")
+            }
+            let t = line.trimmingCharacters(in: .whitespaces)
+            guard !t.isEmpty else { return nil }
+            let parts = t.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+            guard let m = parts.first, !m.isEmpty else { return nil }
+            return AutoIndexLine(find: m, main: m, sub: parts.count > 1 ? parts[1] : "")
+        }
+    }
+
+    /// Auto Index: each line of a text file of terms marked everywhere its text occurs (never twice the same field
+    /// in one place). Returns how many fields were added.
     public static func autoIndex(terms: String, in main: inout MainPart, calibration: Calibration) throws -> Int {
         var n = 0
-        for line in terms.components(separatedBy: .newlines) {
-            let t = line.trimmingCharacters(in: .whitespaces)
-            guard !t.isEmpty else { continue }
-            let parts = t.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
-            n += try markAll(main: parts[0], sub: parts.count > 1 ? parts[1] : "", in: &main, calibration: calibration)
+        for l in autoIndexLines(terms) {
+            n += try markAll(main: l.main, sub: l.sub, find: l.find, in: &main, calibration: calibration)
         }
         return n
     }

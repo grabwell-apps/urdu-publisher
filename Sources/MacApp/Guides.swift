@@ -14,6 +14,53 @@ struct GuideDraft {
 
 // MARK: rulers
 
+/// The scroll view holding the pages. In a right-to-left application the Mac puts the vertical scroll bar on the
+/// left and the vertical ruler between it and the pages; InPage has the ruler on the pages' right (K-17), so the
+/// pages slide left and the ruler goes after them. The horizontal ruler's origin box follows it.
+final class PagesScrollView: NSScrollView {
+    override func tile() {
+        super.tile()
+        guard userInterfaceLayoutDirection == .rightToLeft else { return }
+        let clip = contentView
+        var insets = clip.contentInsets
+        var changed = false
+        // The vertical scroll bar to the left edge (the Mac leaves it on the right).
+        if hasVerticalScroller, let s = verticalScroller, !s.isHidden {
+            let p = ApplicationSides.scrollerOnLeft(scrollerX: s.frame.minX, scrollerWidth: s.frame.width, areaMinX: clip.frame.minX,
+                                                    areaMaxX: clip.frame.maxX, takesRoom: scrollerStyle == .legacy,
+                                                    leftInset: insets.left, rightInset: insets.right)
+            if p.rulerX != s.frame.minX {
+                s.frame.origin.x = p.rulerX
+                insets.left = p.leftInset
+                insets.right = p.rightInset
+                changed = true
+            }
+        }
+        // The vertical ruler after the pages, before a scroll bar that takes room.
+        if rulersVisible, let v = verticalRulerView, v.superview === self {
+            let p = ApplicationSides.rulerOnRight(rulerX: v.frame.minX, rulerWidth: v.frame.width, areaMinX: clip.frame.minX,
+                                                  areaMaxX: clip.frame.maxX, leftInset: insets.left - (changed && scrollerStyle == .legacy ? verticalScroller?.frame.width ?? 0 : 0),
+                                                  rightInset: insets.right)
+            if p.rulerX != v.frame.minX {
+                let scrollerRoom = changed && scrollerStyle == .legacy ? verticalScroller?.frame.width ?? 0 : 0
+                v.frame.origin.x = p.rulerX
+                insets.left = p.leftInset + scrollerRoom
+                insets.right = p.rightInset
+                changed = true
+            }
+        }
+        guard changed else { return }
+        clip.contentInsets = insets
+        horizontalRulerView?.needsDisplay = true
+    }
+
+    /// Which side of the pages the vertical ruler is on (for the debug log and the ruler's own drawing).
+    var verticalRulerOnRight: Bool {
+        guard rulersVisible, let v = verticalRulerView, v.superview === self else { return false }
+        return v.frame.midX > contentView.frame.midX
+    }
+}
+
 /// The horizontal or vertical ruler over the pages: in the document's general units, counted from the ruler origin on
 /// the page in view (Document Preferences › Origin Across/Down; across from the right edge in a right-to-left
 /// document). Dragging from a ruler onto a page makes a user guide there; double-clicking a ruler opens Format ›
@@ -52,14 +99,19 @@ final class PageRuler: NSRulerView {
                 let p = isVertical ? convert(NSPoint(x: 0, y: v), from: pages).y : convert(NSPoint(x: v, y: 0), from: pages).x
                 let len: CGFloat = j == 0 ? t : (ticks % 2 == 0 && j == ticks / 2 ? t * 0.45 : t * 0.25)
                 if isVertical {
-                    line.move(to: NSPoint(x: t - len, y: p)); line.line(to: NSPoint(x: t, y: p))
+                    // Ticks grow from the edge next to the pages: the right edge, or the left when the ruler is on the right.
+                    let edgeX: CGFloat = onRight ? 0 : t, x0 = onRight ? len : t - len
+                    line.move(to: NSPoint(x: x0, y: p)); line.line(to: NSPoint(x: edgeX, y: p))
                 } else {
                     line.move(to: NSPoint(x: p, y: isFlipped ? t : 0)); line.line(to: NSPoint(x: p, y: isFlipped ? t - len : len))
                 }
                 if j == 0 {
                     let value = Double(k) * s.labelStep
                     let label = value.formatted(.number.precision(.fractionLength(0...2)).grouping(.never)) as NSString
-                    if isVertical { label.draw(at: NSPoint(x: 1, y: p + (isFlipped ? 1 : -11)), withAttributes: attrs) }
+                    if isVertical {
+                        let x = onRight ? max(1, t - label.size(withAttributes: attrs).width - 1) : 1
+                        label.draw(at: NSPoint(x: x, y: p + (isFlipped ? 1 : -11)), withAttributes: attrs)
+                    }
                     else { label.draw(at: NSPoint(x: p + 2, y: isFlipped ? 0 : t - 11), withAttributes: attrs) }
                 }
             }
@@ -69,19 +121,27 @@ final class PageRuler: NSRulerView {
         line.stroke()
         // The edge next to the pages.
         let edge = NSBezierPath()
-        if isVertical { edge.move(to: NSPoint(x: t - 0.25, y: bounds.minY)); edge.line(to: NSPoint(x: t - 0.25, y: bounds.maxY)) }
+        if isVertical {
+            let x: CGFloat = onRight ? 0.25 : t - 0.25
+            edge.move(to: NSPoint(x: x, y: bounds.minY)); edge.line(to: NSPoint(x: x, y: bounds.maxY))
+        }
         else { let y = isFlipped ? t - 0.25 : 0.25; edge.move(to: NSPoint(x: bounds.minX, y: y)); edge.line(to: NSPoint(x: bounds.maxX, y: y)) }
         NSColor.separatorColor.setStroke()
         edge.stroke()
         drawOriginBox()
     }
 
-    /// The origin box: the horizontal ruler's part over the vertical ruler, when it reaches that far.
+    /// The vertical ruler sits on the pages' right (a right-to-left application, K-17).
+    var onRight: Bool { (scrollView as? PagesScrollView)?.verticalRulerOnRight ?? false }
+
+    /// The origin box: the horizontal ruler's part over the vertical ruler (at its left end, or its right end when the
+    /// vertical ruler is on the right), when it reaches that far.
     var originBox: NSRect? {
         guard !isVertical, let v = scrollView?.verticalRulerView, scrollView?.rulersVisible == true else { return nil }
         let corner = convert(v.frame, from: v.superview)
-        guard corner.maxX > bounds.minX + 1 else { return nil }
-        return NSRect(x: bounds.minX, y: bounds.minY, width: corner.maxX - bounds.minX, height: bounds.height)
+        let lo = max(bounds.minX, corner.minX), hi = min(bounds.maxX, corner.maxX)
+        guard hi > lo + 1 else { return nil }
+        return NSRect(x: lo, y: bounds.minY, width: hi - lo, height: bounds.height)
     }
 
     private func drawOriginBox() {
@@ -235,7 +295,7 @@ extension PagesView {
     /// With the arrow: dragging a user guide moves it; dropping it outside the pages' view (on a ruler) removes it.
     /// Margin and column guides don't move; nothing moves while guides are locked. True when a guide was taken.
     func guideMouseDown(_ event: NSEvent) -> Bool {
-        guard !ViewSettings.lockGuides, showGuides, document?.canEditText == true, let window,
+        guard !guidesLocked, showGuides, document?.canEditText == true, let window,
               let g = userGuideHit(at: convert(event.locationInWindow, from: nil)) else { return false }
         var last = event
         while let e = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
@@ -263,7 +323,7 @@ extension PagesView {
 
     /// Guide cursors over the page's own user guides, with the arrow (InPage's guide cursors).
     func addGuideCursorRects() {
-        guard let r = renderer, showGuides, !ViewSettings.lockGuides else { return }
+        guard let r = renderer, showGuides, !guidesLocked else { return }
         for (i, rect) in pageRects.enumerated() where rect.intersects(visibleRect) {
             for g in r.userGuides(onPage: i) where g.group == r.pages[i].group {
                 if g.vertical { addCursorRect(CGRect(x: rect.minX + g.position * zoom - 3, y: rect.minY, width: 6, height: rect.height), cursor: .resizeLeftRight) }
@@ -305,10 +365,8 @@ extension PagesView {
         window.beginSheet(sheet!)
     }
 
-    @IBAction func toggleLockGuides(_ sender: Any?) {
-        ViewSettings.lockGuides.toggle()
-        window?.invalidateCursorRects(for: self)
-    }
+    /// Edit › Lock Guides: for this window only, off whenever a document opens (K-10).
+    @IBAction func toggleLockGuides(_ sender: Any?) { guidesLocked.toggle() }
 }
 
 /// One page's user guides, as Format › Guides lists them.

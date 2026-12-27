@@ -5,7 +5,7 @@ import SwiftUI
 
 final class DocumentWindowController: NSWindowController, NSToolbarDelegate, NSWindowDelegate, NSMenuItemValidation {
     let pagesView = PagesView()
-    let scrollView = NSScrollView()
+    let scrollView = PagesScrollView()
     /// Holds the formatting bar above the pages, or the tabs ribbon while tab mode is on (zero height when neither).
     let ribbonBox = NSView()
     let formatBar = FormatBarModel()
@@ -51,7 +51,7 @@ final class DocumentWindowController: NSWindowController, NSToolbarDelegate, NSW
                               styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered,
                               defer: false)
         window.minSize = NSSize(width: 480, height: 360)
-        window.setFrameAutosaveName("DocumentWindow")
+        if !Alerts.headless { window.setFrameAutosaveName("DocumentWindow") }   // a check saves no window place
         super.init(window: window)
         window.delegate = self
         scrollView.hasVerticalScroller = true
@@ -295,8 +295,8 @@ final class DocumentWindowController: NSWindowController, NSToolbarDelegate, NSW
             return inpDocument?.file != nil
         }
         if item.action == #selector(togglePrompting(_:)) {
-            item.title = storyMode?.prompting == true ? String(localized: "Stop Prompting") : String(localized: "Start Prompting")
-            return inpDocument?.canEditText ?? false
+            item.title = PromptingController.current?.controller === self ? String(localized: "Stop Prompting") : String(localized: "Start Prompting")
+            return inpDocument?.renderer != nil
         }
         if item.action == #selector(printStory(_:)) { return storyMode != nil }
         if item.action == #selector(printAny(_:)) {

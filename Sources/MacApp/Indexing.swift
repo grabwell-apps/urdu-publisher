@@ -4,38 +4,64 @@ import InpFormat
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Insert › Index Entry… (InPage's dialog 5353): the main entry (the selection to start with) and a sub entry; Mark
-/// puts one field after the selection, Mark All one after every place the main entry occurs.
-struct IndexEntrySheet: View {
-    enum Action { case mark, markAll }
-    let start: String
-    let done: ((action: Action, main: String, sub: String)?) -> Void
-    @State private var main: String
-    @State private var sub = ""
+/// Insert › Index Entry… (InPage's dialog 5353; 4.1: a floating window): the main entry (the selection to start with)
+/// and a sub entry; Mark puts one field after the selection in the front document, Mark All one after every place the
+/// main entry occurs. The window stays open while you work; choosing Index Entry again fills in the new selection and
+/// brings it forward.
+@MainActor final class IndexEntryModel: ObservableObject {
+    static let shared = IndexEntryModel()
+    @Published var main = ""
+    @Published var sub = ""
 
-    init(start: String, done: @escaping ((action: Action, main: String, sub: String)?) -> Void) {
-        self.start = start; self.done = done
-        _main = State(initialValue: start)
+    var cleanMain: String { main.trimmingCharacters(in: .whitespacesAndNewlines) }
+    var cleanSub: String { sub.trimmingCharacters(in: .whitespaces) }
+
+    /// The main entry to start with: at most 800 characters of the selection, with index fields and control
+    /// characters left out (4.1: about 800, field codes dropped).
+    static func start(from v: PagesView) -> String {
+        let r = v.selection.clamped(to: 0..<v.units.count)
+        let text = String(decoding: IndexEntries.masked(Array(v.units[r])).filter { $0 >= 0x20 && $0 != 0x200B }, as: UTF16.self)
+        return String(text.prefix(800)).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private var cleanMain: String { main.trimmingCharacters(in: .whitespacesAndNewlines) }
+    /// The front document's page view when it can take a marker (text tool, editable, Unicode text).
+    private var target: PagesView? {
+        guard let v = FindModel.shared.target, v.tool == .text, let doc = v.document, doc.canEditText,
+              doc.file?.main.isUnicodeText == true else { return nil }
+        return v
+    }
+
+    func mark() {
+        guard let v = target, let doc = v.document, !cleanMain.isEmpty else { NSSound.beep(); return }
+        // After the selection, outside any field it ends in.
+        var at = v.selection.upperBound
+        if let m = IndexEntries.marker(around: at, in: v.units) { at = m.range.upperBound }
+        doc.markIndexEntry(main: cleanMain, sub: cleanSub, at: at)
+    }
+
+    func markAll() {
+        guard let v = target, let doc = v.document, !cleanMain.isEmpty else { NSSound.beep(); return }
+        doc.markAllIndexEntries(main: cleanMain, sub: cleanSub)
+    }
+}
+
+struct IndexEntryView: View {
+    @ObservedObject var model = IndexEntryModel.shared
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Index Entry").font(.headline)
             Form {
-                TextField("Main entry:", text: $main)
-                TextField("Sub entry:", text: $sub)
+                TextField("Main entry:", text: $model.main)
+                TextField("Sub entry:", text: $model.sub)
             }
             .frame(width: 340)
-            Text("Mark puts an index marker after the selected text; Mark All puts one after every place the main entry occurs. Markers take no room on the page.")
+            Text("Mark puts an index marker after the selected text; Mark All puts one after every place the main entry occurs. Markers take no room on the page, and the same marker is never put twice in one place.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer()
-                Button("Close") { done(nil) }.keyboardShortcut(.cancelAction)
-                Button("Mark All") { done((.markAll, cleanMain, sub.trimmingCharacters(in: .whitespaces))) }.disabled(cleanMain.isEmpty)
-                Button("Mark") { done((.mark, cleanMain, sub.trimmingCharacters(in: .whitespaces))) }
-                    .keyboardShortcut(.defaultAction).disabled(cleanMain.isEmpty)
+                Button("Close") { IndexEntryPanel.shared.close() }.keyboardShortcut(.cancelAction)
+                Button("Mark All") { model.markAll() }.disabled(model.cleanMain.isEmpty)
+                Button("Mark") { model.mark() }.keyboardShortcut(.defaultAction).disabled(model.cleanMain.isEmpty)
             }
         }
         .padding(20)
@@ -43,24 +69,38 @@ struct IndexEntrySheet: View {
     }
 }
 
+@MainActor final class IndexEntryPanel: NSObject {
+    static let shared = IndexEntryPanel()
+    private var panel: NSPanel?
+
+    var isShown: Bool { panel?.isVisible ?? false }
+
+    func show(from v: PagesView) {
+        if panel == nil {
+            let p = NSPanel(contentRect: .zero, styleMask: [.titled, .closable, .utilityWindow], backing: .buffered, defer: false)
+            p.title = String(localized: "Index Entry")
+            p.contentViewController = NSHostingController(rootView: IndexEntryView())
+            p.isFloatingPanel = true
+            p.hidesOnDeactivate = true
+            p.isReleasedWhenClosed = false
+            if !Alerts.headless { p.setFrameAutosaveName("IndexEntry") }   // a check saves no window place
+            if p.frame.origin == .zero { p.center() }
+            panel = p
+        }
+        let m = IndexEntryModel.shared
+        m.main = IndexEntryModel.start(from: v)
+        m.sub = ""
+        NSLog("index entry: window shown, main entry '%@'", m.main)
+        panel?.makeKeyAndOrderFront(nil)
+    }
+
+    func close() { panel?.orderOut(nil) }
+}
+
 extension PagesView {
     @objc func showIndexEntry(_ sender: Any?) {
         guard tool == .text, let doc = document, doc.canEditText else { NSSound.beep(); return }
-        let range = selection
-        let text = String(decoding: IndexEntries.masked(Array(units[range])).filter { $0 >= 0x20 && $0 != 0x200B }, as: UTF16.self)
-        // After the selection, outside any field it ends in.
-        var at = range.upperBound
-        if let m = IndexEntries.marker(around: at, in: units) { at = m.range.upperBound }
-        sheet { close in
-            IndexEntrySheet(start: String(text.prefix(200)).trimmingCharacters(in: .whitespacesAndNewlines)) { a in
-                close()
-                guard let a else { return }
-                switch a.action {
-                case .mark: doc.markIndexEntry(main: a.main, sub: a.sub, at: at)
-                case .markAll: doc.markAllIndexEntries(main: a.main, sub: a.sub)
-                }
-            }
-        }
+        IndexEntryPanel.shared.show(from: self)
     }
 
     @objc func toggleIndexEntries(_ sender: Any?) { showIndexEntries.toggle() }
@@ -68,12 +108,12 @@ extension PagesView {
     @objc func generateIndex(_ sender: Any?) { document?.generateList(.index) }
     @objc func generateContents(_ sender: Any?) { document?.generateList(.contents) }
 
-    /// Auto Index…: a text file of terms, one per line ("main" or "main:sub"), each marked everywhere, then the
-    /// index made (InPage's help).
+    /// Auto Index…: a text file of terms, one per line ("text to find", "text to find<Tab>entry", or our "main:sub"),
+    /// each marked everywhere, then the index made (InPage's help).
     @objc func showAutoIndex(_ sender: Any?) {
         guard let doc = document, doc.canEditText, let window else { NSSound.beep(); return }
         let panel = NSOpenPanel()
-        panel.message = String(localized: "Choose a text file of index terms, one per line.")
+        panel.message = String(localized: "Choose a text file of index terms, one per line: the text to find, or the text, a tab and the index entry.")
         panel.allowedContentTypes = [.plainText, .text]
         panel.beginSheetModal(for: window) { r in
             guard r == .OK, let url = panel.url else { return }
@@ -108,7 +148,8 @@ extension InpDocument {
     }
 
     func autoIndex(_ url: URL) {
-        guard let terms = (try? String(contentsOf: url, encoding: .utf8)) ?? (try? String(contentsOf: url, encoding: .utf16)) else {
+        // Any text encoding (IndexTermsFile); InPage 4.1 takes only UTF-16 with its byte-order mark.
+        guard let data = try? Data(contentsOf: url), let terms = IndexTermsFile.decode(data) else {
             report(String(localized: "The file of index terms couldn't be read as text.")); return
         }
         var n = 0

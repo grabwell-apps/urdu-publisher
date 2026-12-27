@@ -305,19 +305,43 @@ final class InpDocument: NSDocument {
 
     override func save(to url: URL, ofType typeName: String, for saveOperation: NSDocument.SaveOperationType,
                        completionHandler: @escaping (Error?) -> Void) {
-        // Backup versions: the file about to be replaced is kept as .B01, .B02…; a failed copy is reported, and
-        // the save still goes ahead.
+        // Backup versions: the file about to be replaced is kept as .B01, .B02… (in the backup folder when one is
+        // set). When that copy fails the document isn't saved: File › Save says so; auto save stays silent.
         do { try Backups.keep(url) } catch {
-            let alert = NSAlert()
-            alert.messageText = String(localized: "A backup of “\(url.lastPathComponent)” couldn't be kept.")
-            alert.informativeText = String(localized: "The document is still saved. (\(error.localizedDescription))")
-            Alerts.run(alert, for: windowForSheet) { _ in }
+            let backup = (error as? BackupFiles.Failure)?.backup ?? url
+            let reason = ((error as? BackupFiles.Failure)?.underlying ?? error).localizedDescription
+            NSLog("save: backup %@ failed, %@ not saved", backup.path, url.lastPathComponent)
+            if autoSaving {
+                completionHandler(error)
+            } else {
+                let alert = NSAlert()
+                alert.messageText = String(localized: "Unable to save backup file \(backup.lastPathComponent).")
+                alert.informativeText = String(localized: "\(reason)\n\nThe document hasn't been saved. Choose another folder for previous versions in Settings › Saving, keep fewer of them, or save the document under another name.")
+                Alerts.run(alert, for: windowForSheet) { _ in }
+                // Already explained: the save ends without a second message.
+                completionHandler(CocoaError(.userCancelled))
+            }
+            return
         }
         super.save(to: url, ofType: typeName, for: saveOperation) { [weak self] error in
             if error == nil, saveOperation != .autosaveElsewhereOperation { self?.recordSave(to: url) }
             // Once saved under a new name, the document is an InPage 3 file like any other.
             if error == nil, saveOperation == .saveAsOperation { self?.olderFormat = nil }
             completionHandler(error)
+        }
+    }
+
+    /// Set while auto save is saving this document: a failed backup then shows nothing.
+    private(set) var autoSaving = false
+
+    /// Auto save: an ordinary Save in place, through the same path as File › Save (backups included), with no
+    /// questions or messages.
+    func saveInPlaceForAutoSave(_ done: @escaping (Error?) -> Void) {
+        guard let url = fileURL else { return done(nil) }
+        autoSaving = true
+        save(to: url, ofType: fileType ?? UTType.inpage.identifier, for: .saveOperation) { [weak self] error in
+            self?.autoSaving = false
+            done(error)
         }
     }
 
@@ -644,9 +668,16 @@ final class InpDocument: NSDocument {
     /// Rotation tool: the objects turn about a pivot; the stories on their pages are composed again (every story,
     /// for a master page). One undo step.
     func rotateObjects(_ refs: [ObjectRef], about pivot: CGPoint, by degrees: Double) {
+        rotateObjects([(refs, pivot)], by: degrees)
+    }
+
+    /// Several sets of objects, each turned about its own pivot (the Rotation tool's arrow keys, one set per
+    /// page), in one undo step.
+    func rotateObjects(_ turns: [(refs: [ObjectRef], pivot: CGPoint)], by degrees: Double) {
+        let refs = turns.flatMap(\.refs)
         guard !refs.isEmpty, degrees != 0 else { return }
         changeMain(actionName: String(localized: "Rotate")) { main, cal in
-            main.rotateObjects(refs, about: (pivot.x, pivot.y), by: degrees)
+            for t in turns { main.rotateObjects(t.refs, about: (t.pivot.x, t.pivot.y), by: degrees) }
             let groups = Set(refs.map(\.group))
             let starts = groups.contains { $0 < main.firstPageGroup }
                 ? Set(main.storyIndexes.map(\.textRange.lowerBound)) : main.storiesOn(groups: groups)
@@ -677,16 +708,17 @@ final class InpDocument: NSDocument {
         changeMain(actionName: String(localized: "Ungroup")) { main, _ in main.ungroupObjects(refs) }
     }
 
-    /// Linking tool: `to` (an empty chain's first box) follows `from`; the text flows on. One undo step.
+    /// Linking tool: `to` (a box of an empty chain; detached from it first when in the middle) follows `from`;
+    /// the text flows on. One undo step; nothing changes unless it links.
     @discardableResult
-    func linkTextBoxes(from a: ObjectRef, to b: ObjectRef) -> Bool {
-        var done = false
+    func linkTextBoxes(from a: ObjectRef, to b: ObjectRef) -> MainPart.LinkResult {
+        var result = MainPart.LinkResult.refused
         changeMain(actionName: String(localized: "Link Text Boxes")) { main, cal in
-            guard let start = main.linkTextBoxes(from: a, to: b) else { return }
-            done = true
-            StoryComposer.recompose(&main, storiesStartingAt: [start], calibration: cal)
+            result = main.linkTextBoxes(from: a, to: b)
+            guard case .linked(let starts) = result else { return }
+            StoryComposer.recompose(&main, storiesStartingAt: starts, calibration: cal)
         }
-        return done
+        return result
     }
 
     /// Delinking tool: the chain breaks before `box`. One undo step.

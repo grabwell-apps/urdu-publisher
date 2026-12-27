@@ -283,7 +283,7 @@ enum MainMenu {
         spellingItem.submenu = spelling
         edit.addItem(spellingItem)
         // InPage: Utilities › Word Count.
-        edit.addItem(item(String(localized: "Word Count…"), #selector(PagesView.showWordCount(_:))))
+        edit.addItem(item(String(localized: "Word Count"), #selector(PagesView.showWordCount(_:))))
         // Typing language.
         let language = NSMenu(title: String(localized: "Language"))
         language.delegate = LanguageMenuDelegate.shared

@@ -518,6 +518,8 @@ public struct StoryComposer {
         func hasText(_ k: Int) -> Bool { keptStarts[k].contains { $0 != nil } }
         /// The frame a paragraph with a start rule (0x7F89: 1 new column, 2 new page, 3 odd page, 4 even page) goes
         /// to, from frame `k`.
+        /// Where a paragraph with break `rule` starts. 5 Section and 6 Chapter (4.1) start numbering sections and
+        /// chapters; whether they also move the paragraph wasn't traced, so they place it anywhere.
         func ruleFrame(_ rule: Int, from k: Int) -> Int {
             let count = story.frames.count
             switch rule {
@@ -704,7 +706,8 @@ extension StoryComposer {
         while k > 0 {
             if isParaStart(brk) {
                 // Between paragraphs: the one before goes with this one when it keeps with the next (not when this
-                // one has a rule for where it starts).
+                // one has a rule for where it starts: any break other than None, as Lite's "≠ 0" reads; that 4.1's
+                // Section and Chapter count too is a hypothesis).
                 guard m.run(at: text[k - 1].start).para.keepWithNext, m.run(at: brk).para.startAt == 0 else { break }
             } else {
                 let p = m.run(at: brk).para

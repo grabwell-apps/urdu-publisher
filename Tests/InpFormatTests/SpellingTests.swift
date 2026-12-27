@@ -151,12 +151,11 @@ extension SpellingTests {
         #expect(String(decoding: Self.u[r], as: UTF16.self) == "الحمد لله ۝٢")
         #expect(QuranSearch.find(sura: 4, aya: 1, in: Self.u, within: 0..<Self.u.count) == .suraMissing)
         #expect(QuranSearch.find(sura: 1, aya: 9, in: Self.u, within: 0..<Self.u.count) == .ayaMissing)
-        // Steps from inside Aya 2 of Sura 1.
-        let at = r.lowerBound + 2
-        func aya(_ st: QuranSearch.Step) -> Int? {
-            if case .found(_, _, let a) = QuranSearch.step(st, at: at, in: Self.u, within: 0..<Self.u.count) { return a }
-            return nil
+        // From inside Aya 2, Aya 3 is found after it and Aya 1 (before it) by going round to the Sura's heading.
+        guard case .found(let r3, 1, 3) = QuranSearch.find(sura: 1, aya: 3, in: Self.u, within: 0..<Self.u.count, from: r.upperBound),
+              case .found(let r1, 1, 1) = QuranSearch.find(sura: 1, aya: 1, in: Self.u, within: 0..<Self.u.count, from: r.upperBound) else {
+            Issue.record("not found"); return
         }
-        #expect([aya(.first), aya(.previous), aya(.next), aya(.last)] == [1, 1, 3, 3])
+        #expect(r3.lowerBound > r.lowerBound && r1.upperBound <= r.lowerBound)
     }
 }

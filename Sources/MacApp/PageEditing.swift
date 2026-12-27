@@ -50,6 +50,7 @@ extension PagesView: NSTextInputClient, NSMenuItemValidation {
         refreshTabMode()
         refreshFormatBar()
         updateCaret()
+        WordCountPanel.shared.pageViewChanged()
         needsDisplay = true
         if scroll, let c = caretViewRect() { scrollToVisible(c.insetBy(dx: -40, dy: -40)) }
     }
@@ -205,11 +206,7 @@ extension PagesView: NSTextInputClient, NSMenuItemValidation {
         if scrollKey(event) { return }
         if let m = tabMode { tabModeKeyDown(event, m); return }
         if tool == .arrow { objectKeyDown(event); return }
-        if tool == .rotate {
-            // Escape drops a turn in progress, else goes back to the arrow with the picks kept.
-            if event.keyCode == 53 { if rotationDrag != nil { rotationDrag = nil; needsDisplay = true } else { tool = .arrow } } else { NSSound.beep() }
-            return
-        }
+        if tool == .rotate { rotationKeyDown(event); return }
         if tool.newObject != nil {
             if event.keyCode == 53 { creation = nil; tool = .arrow } else { NSSound.beep() }
             return
@@ -590,9 +587,9 @@ extension PagesView: NSTextInputClient, NSMenuItemValidation {
             return tool == .arrow && document?.canEditText == true
                 && selectedObjectRects().contains { [3, 4, 5].contains($0.object.kind) && !$0.object.isMasterCopy }
         case #selector(toggleObjectLock(_:)):
-            let picked = tool == .arrow ? selectedObjectRects().filter { !$0.object.isMasterCopy } : []
-            item.title = !picked.isEmpty && picked.allSatisfy(\.object.isLocked) ? String(localized: "Unlock Objects")
-                                                                                  : String(localized: "Lock Objects")
+            let picked = tool == .arrow ? selectedObjectRects() : []
+            item.title = picked.isEmpty || ObjectLocking.locks(picked.map(\.object.isLocked)) ? String(localized: "Lock Objects")
+                                                                                             : String(localized: "Unlock Objects")
             return !picked.isEmpty && document?.canEditText == true
         case #selector(sendObjectsToBack(_:)), #selector(bringObjectsToFront(_:)), #selector(toggleTopMost(_:)):
             let picked = tool == .arrow || tool == .rotate ? selectedObjectRects().filter { !$0.object.isMasterCopy && $0.object.kind != 6 } : []
@@ -623,11 +620,11 @@ extension PagesView: NSTextInputClient, NSMenuItemValidation {
             let n = guideTargets().count
             item.title = n == 2 ? String(localized: "Left & Right Page Guides…") : String(localized: "Guides…")
             return document?.canEditText == true && n > 0
-        case #selector(toggleLockGuides(_:)): item.state = ViewSettings.lockGuides ? .on : .off; return true
+        case #selector(toggleLockGuides(_:)): item.state = guidesLocked ? .on : .off; return true
         case #selector(toggleInvisibles(_:)):
             item.title = showInvisibles ? String(localized: "Hide Invisibles") : String(localized: "Show Invisibles")
             return true
-        case #selector(toggleSnapToGuides(_:)): item.state = Self.snapsToGuides ? .on : .off; return true
+        case #selector(toggleSnapToGuides(_:)): item.state = snapsToGuides ? .on : .off; return true
         case #selector(delete(_:)) where tool == .arrow: return !selectedObjects.isEmpty && document?.canEditText == true
         // With the arrow: objects, or the picture in picture edit mode.
         case #selector(copy(_:)) where tool == .arrow || tool == .rotate:

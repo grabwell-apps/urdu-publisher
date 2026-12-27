@@ -7,7 +7,11 @@ import InpFormat
 final class PagesView: NSView {
     var renderer: PageRenderer? { didSet { relayout() } }
     var zoom: CGFloat = 1 { didSet { relayout() } }
-    var showGuides = true { didSet { needsDisplay = true } }
+    /// View › Show/Hide Guides, Snap to Guides and Edit › Lock Guides: this window's own, as every window starts
+    /// whenever a document opens (guides shown, snap on, unlocked); never saved (K-05, K-10, K-11).
+    var showGuides = WindowGuides.onOpen.shown { didSet { needsDisplay = true } }
+    var snapsToGuides = WindowGuides.onOpen.snap
+    var guidesLocked = WindowGuides.onOpen.locked { didSet { window?.invalidateCursorRects(for: self) } }
     /// View › Show Index Entries: flags at the index fields, on screen only.
     var showIndexEntries = false { didSet { needsDisplay = true } }
     /// View › Show Invisibles: spaces, tabs and paragraph ends marked, on screen only.

@@ -8,7 +8,7 @@ import Testing
     @Test func stylesKeepTabsAndRules() throws {
         var main = try InpFile(bytes: try NewDocument.make(NewDocumentSettings()).bytes()).main
         let base = FormatResolver(main).styleTabs(0)
-        let wanted = [TabStop(position: 72, alignment: 1), TabStop(position: 144, alignment: 0, leader: 0x2E)]
+        let wanted = [TabStop(position: 72, alignment: 1), TabStop(position: 144, alignment: 0, leader: ".")]
         var p = ParaChange()
         p.ruleAbove = RuleFormat(extent: 1, style: 3, width: 2.5, colour: 4, background: 1)
         let s = try main.setStyle(slot: nil, name: "Ruled", key: nil, base: 0,
